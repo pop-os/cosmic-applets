@@ -304,8 +304,12 @@ impl cosmic::Application for CosmicBluetoothApplet {
     fn view(&self) -> Element<'_, Message> {
         self.core
             .applet
-            .icon_button(&self.icon_name)
-            .on_press(Message::TogglePopup)
+            .autosize_window(
+                self.core
+                    .applet
+                    .icon_button(&self.icon_name)
+                    .on_press(Message::TogglePopup),
+            )
             .into()
     }
 
