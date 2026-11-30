@@ -421,41 +421,11 @@ pub enum Message {
     Surface(surface::Action<Message>),
 }
 
-fn index_in_list(
-    mut list_len: usize,
-    item_size: f32,
-    divider_size: f32,
-    existing_preview: Option<usize>,
-    pos_in_list: f32,
-) -> usize {
-    if existing_preview.is_some() {
-        list_len += 1;
-    }
-
-    let index = if (list_len == 0) || (pos_in_list < item_size / 2.0) {
+fn index_in_list(list_len: usize, item_size: f32, divider_size: f32, pos_in_list: f32) -> usize {
+    if (list_len == 0) || (pos_in_list < item_size / 2.0) {
         0
     } else {
-        let mut i = 1;
-        let mut pos = item_size / 2.0;
-        while i < list_len {
-            let next_pos = pos + item_size + divider_size;
-            if pos < pos_in_list && pos_in_list < next_pos {
-                break;
-            }
-            pos = next_pos;
-            i += 1;
-        }
-        i
-    };
-
-    if let Some(existing_preview) = existing_preview {
-        if index >= existing_preview {
-            index.saturating_sub(1)
-        } else {
-            index
-        }
-    } else {
-        index
+        (pos_in_list / (item_size + divider_size)) as usize
     }
 }
 
@@ -1177,7 +1147,7 @@ impl cosmic::Application for CosmicAppList {
                     PanelAnchor::Left | PanelAnchor::Right => y as f32,
                 };
                 let num_pinned = self.pinned_list.len();
-                let index = index_in_list(num_pinned, item_size as f32, 4.0, None, pos_in_list);
+                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
                 self.dnd_offer = Some(DndOffer {
                     preview_index: index,
                     ..DndOffer::default()
@@ -1199,13 +1169,7 @@ impl cosmic::Application for CosmicAppList {
                     PanelAnchor::Left | PanelAnchor::Right => y as f32,
                 };
                 let num_pinned = self.pinned_list.len();
-                let index = index_in_list(
-                    num_pinned,
-                    item_size as f32,
-                    4.0,
-                    self.dnd_offer.as_ref().map(|o| o.preview_index),
-                    pos_in_list,
-                );
+                let index = index_in_list(num_pinned, item_size as f32, 4.0, pos_in_list);
                 if let Some(o) = self.dnd_offer.as_mut() {
                     o.preview_index = index;
                 }
@@ -1744,6 +1708,11 @@ impl cosmic::Application for CosmicAppList {
         } else {
             0
         };
+        let curr_dragging_id: Option<String> = self
+            .dnd_offer
+            .as_ref()
+            .and_then(|dnd_offer| dnd_offer.dock_item.as_ref())
+            .map(|dock_item| dock_item.original_app_id.clone());
         let favorites: Vec<_> = self
             .pinned_list
             .iter()
@@ -1760,6 +1729,12 @@ impl cosmic::Application for CosmicAppList {
         let mut favorites: Vec<_> = favorites[favorite_to_remove..]
             .iter()
             .rev()
+            // If dnd_offer is Some, then the user is dragging a favorite app icon. Don't add the icon here, it'll get inserted later at mouse position
+            .filter(|dock_item| {
+                curr_dragging_id.as_ref().map_or(true, |dragging_id| {
+                    dragging_id != &dock_item.original_app_id
+                })
+            })
             .map(|dock_item| {
                 let filtered_is_focused = dock_item
                     .toplevels
