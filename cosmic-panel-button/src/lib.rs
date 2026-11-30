@@ -33,6 +33,7 @@ struct Button {
     core: cosmic::app::Core,
     desktop: Desktop,
     config: IndividualConfig,
+    custom_text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -90,19 +91,23 @@ impl cosmic::Application for Button {
     const APP_ID: &'static str = "com.system76.CosmicPanelButton";
 
     fn init(core: cosmic::app::Core, desktop: Desktop) -> (Self, app::Task<Msg>) {
-        let config = Config::new(Self::APP_ID, CosmicPanelButtonConfig::VERSION)
+        let button_config = Config::new(Self::APP_ID, CosmicPanelButtonConfig::VERSION)
             .ok()
             .and_then(|c| CosmicPanelButtonConfig::get_entry(&c).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+
+        let config = button_config
             .configs
             .get(&core.applet.panel_type.to_string())
             .cloned()
             .unwrap_or_default();
+
         (
             Self {
                 core,
                 desktop,
                 config,
+                custom_text: button_config.custom_text,
             },
             Task::none(),
         )
@@ -139,6 +144,7 @@ impl cosmic::Application for Button {
                     .get(&self.core.applet.panel_type.to_string())
                     .cloned()
                     .unwrap_or_default();
+                self.custom_text = conf.custom_text;
             }
             Msg::Surface(a) => {
                 return cosmic::task::message(cosmic::Action::Surface(a));
@@ -180,8 +186,14 @@ impl cosmic::Application for Button {
                     ),
                 )
             } else {
+                let text = if self.custom_text.is_empty() {
+                    &self.desktop.name
+                } else {
+                    &self.custom_text
+                };
+
                 let content = row!(
-                    self.core.applet.text(&self.desktop.name),
+                    self.core.applet.text(text),
                     space::vertical().height(Length::Fixed(
                         (self.core.applet.suggested_size(true).1
                             + 2 * self.core.applet.suggested_padding(true).1)

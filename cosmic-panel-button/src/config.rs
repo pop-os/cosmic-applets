@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct CosmicPanelButtonConfig {
     /// configs indexed by panel name
     pub configs: FxHashMap<String, IndividualConfig>,
+    pub custom_text: String,
 }
 
 impl Default for CosmicPanelButtonConfig {
@@ -28,6 +29,7 @@ impl Default for CosmicPanelButtonConfig {
                     },
                 ),
             ]),
+            custom_text: String::from(""),
         }
     }
 }
