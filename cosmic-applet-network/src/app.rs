@@ -149,12 +149,6 @@ impl fmt::Display for HwAddress {
     }
 }
 
-fn same_access_point(left: &AccessPoint, right: &AccessPoint) -> bool {
-    left.ssid == right.ssid
-        && left.hw_address == right.hw_address
-        && left.interface == right.interface
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccessPoint {
     pub ssid: Ssid,
@@ -165,6 +159,7 @@ pub struct AccessPoint {
     pub working: bool,
     pub wps_push: bool,
     pub interface: Option<String>,
+    pub saved_uuid: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -540,6 +535,34 @@ fn wifi_security(
     }
 }
 
+fn connect_saved_access_point_task(
+    access_point: AccessPoint,
+    uuid: Uuid,
+) -> Task<cosmic::Action<Message>> {
+    cosmic::task::future(async move {
+        let mut config = ConnectByUuidConfig::default();
+        if let Some(iface) = access_point.interface.as_deref() {
+            config = config.with_interface(iface);
+        }
+        match NmrsManager::new().await {
+            Ok(nm) => match nm.connect_by_uuid(&uuid, config).await {
+                Ok(()) => Message::ConnectionAttemptFinished {
+                    access_point,
+                    success: true,
+                    error: None,
+                },
+                Err(e) => Message::ConnectionAttemptFinished {
+                    access_point,
+                    success: false,
+                    error: Some(e.to_string()),
+                },
+            },
+            Err(e) => Message::Error(format!("nmrs init: {e}")),
+        }
+    })
+    .map(cosmic::Action::App)
+}
+
 fn connect_access_point_task(
     access_point: AccessPoint,
     identity: Option<String>,
@@ -704,6 +727,10 @@ fn snapshot_to_applet(snapshot: NetworkSnapshot) -> AppletSnapshot {
                 working: false,
                 wps_push: strongest.security.wps,
                 interface: Some(group.interface.clone()),
+                saved_uuid: group
+                    .saved_profiles
+                    .first()
+                    .map(|p| Arc::from(p.uuid.as_str())),
             }
         })
         .collect::<Vec<_>>();
@@ -731,6 +758,10 @@ fn snapshot_to_applet(snapshot: NetworkSnapshot) -> AppletSnapshot {
                 working: false,
                 wps_push: strongest.security.wps,
                 interface: Some(group.interface.clone()),
+                saved_uuid: group
+                    .saved_profiles
+                    .first()
+                    .map(|p| Arc::from(p.uuid.as_str())),
             }
         })
         .collect::<Vec<_>>();
@@ -924,6 +955,15 @@ impl CosmicNetworkApplet {
             .applet
             .popup_container(content.padding([8, 0, 8, 0]))
             .into()
+    }
+
+    fn saved_uuid_for(&self, access_point: &AccessPoint) -> Option<Uuid> {
+        access_point.saved_uuid.clone().or_else(|| {
+            self.nm_state
+                .ssid_to_uuid
+                .get(access_point.ssid.as_ref())
+                .map(|uuid| Arc::from(uuid.as_ref()))
+        })
     }
 
     fn connect_vpn(&mut self, uuid: Arc<str>) -> Task<cosmic::Action<Message>> {
@@ -1177,21 +1217,13 @@ impl cosmic::Application for CosmicNetworkApplet {
                 .map(cosmic::Action::App);
             }
             Message::SelectWirelessAccessPoint(access_point) => {
-                if matches!(access_point.network_type, NetworkType::Open) {
+                if let Some(uuid) = self.saved_uuid_for(&access_point) {
+                    self.new_connection = Some(NewConnectionState::Waiting(access_point.clone()));
+                    return connect_saved_access_point_task(access_point, uuid);
+                } else if matches!(access_point.network_type, NetworkType::Open) {
                     self.new_connection = Some(NewConnectionState::Waiting(access_point.clone()));
                     return connect_access_point_task(access_point, None, None);
                 } else {
-                    let known = self
-                        .nm_state
-                        .nm_state
-                        .known_access_points
-                        .iter()
-                        .any(|known| same_access_point(known, &access_point));
-                    if known {
-                        self.new_connection =
-                            Some(NewConnectionState::Waiting(access_point.clone()));
-                        return connect_access_point_task(access_point, None, None);
-                    }
                     self.new_connection = Some(NewConnectionState::EnterPassword {
                         access_point,
                         description: None,
@@ -1257,6 +1289,19 @@ impl cosmic::Application for CosmicNetworkApplet {
                 self.active_device = device;
             }
             Message::ResetFailedKnownSsid(ssid, hw_address) => {
+                if let Some(ap) = self
+                    .nm_state
+                    .nm_state
+                    .known_access_points
+                    .iter()
+                    .find(|ap| ap.ssid.as_ref() == ssid.as_str() && ap.hw_address == hw_address)
+                    .filter(|ap| matches!(ap.network_type, NetworkType::Eap))
+                    .cloned()
+                    && let Some(uuid) = self.saved_uuid_for(&ap)
+                {
+                    self.new_connection = Some(NewConnectionState::Waiting(ap.clone()));
+                    return connect_saved_access_point_task(ap, uuid);
+                }
                 let ap = if let Some(pos) = self
                     .nm_state
                     .nm_state
@@ -1368,16 +1413,21 @@ impl cosmic::Application for CosmicNetworkApplet {
                 self.show_available_vpns = !self.show_available_vpns;
             }
             Message::Connect(ssid, hw_address) => {
-                if let Some(ap) = self
+                let Some(pos) = self
                     .nm_state
                     .nm_state
                     .known_access_points
-                    .iter_mut()
-                    .find(|c| c.ssid == ssid && c.hw_address == hw_address)
-                {
-                    ap.working = true;
-                    return connect_access_point_task(ap.clone(), None, None);
+                    .iter()
+                    .position(|c| c.ssid == ssid && c.hw_address == hw_address)
+                else {
+                    return Task::none();
+                };
+                self.nm_state.nm_state.known_access_points[pos].working = true;
+                let ap = self.nm_state.nm_state.known_access_points[pos].clone();
+                if let Some(uuid) = self.saved_uuid_for(&ap) {
+                    return connect_saved_access_point_task(ap, uuid);
                 }
+                return connect_access_point_task(ap, None, None);
             }
             Message::ConnectWithPassword => {
                 if let Some(NewConnectionState::EnterPassword {
