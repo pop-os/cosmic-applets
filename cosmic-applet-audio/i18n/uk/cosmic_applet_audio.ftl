@@ -1,6 +1,6 @@
 output = Вивід
 input = Ввід
-show-media-controls = Показувати елементи керування медіа на панелі
+show-media-controls = Кнопки програвання на панелі
 sound-settings = Налаштування звуку...
 disconnected = PulseAudio відʼєднано
 no-device = Не вибрано жодного пристрою
