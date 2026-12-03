@@ -97,6 +97,7 @@ pub enum Message {
     PopupClosed(Id),
     CompConfig(Box<CosmicCompConfig>),
     SetActiveLayout(usize),
+    CycleLayout,
     KeyboardSettings,
     Surface(surface::Action<Message>),
     Rectangle(RectangleUpdate<u32>),
@@ -189,6 +190,13 @@ impl cosmic::Application for Window {
                     }
                 }
             }
+            Message::CycleLayout => {
+                let count = self.active_layouts.len();
+                if count > 1 {
+                    let next = (self.current_layout + 1) % count;
+                    return self.update(Message::SetActiveLayout(next));
+                }
+            }
             Message::Surface(a) => {
                 return cosmic::task::message(cosmic::Action::Surface(a));
             }
@@ -233,6 +241,7 @@ impl cosmic::Application for Window {
             .core
             .applet
             .text_button(input_source_text, Message::TogglePopup);
+        let button = widget::mouse_area(button).on_middle_release(Message::CycleLayout);
         autosize::autosize(
             if let Some(tracker) = self.rectangle_tracker.as_ref() {
                 Element::from(tracker.container(0, button).ignore_bounds(true))
