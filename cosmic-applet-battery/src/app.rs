@@ -100,37 +100,20 @@ struct CosmicBatteryApplet {
 
 impl CosmicBatteryApplet {
     fn update_battery(&mut self, mut percent: f64, on_battery: bool) {
+        const LEVELS: [u8; 10] = [0, 5, 10, 20, 35, 50, 65, 80, 90, 100];
         percent = percent.clamp(0.0, 100.0);
         self.on_battery = on_battery;
         self.battery_percent = percent;
-        let battery_percent =
-            if self.battery_percent > 95.0 && !self.charging_limit.unwrap_or_default() {
-                100
-            } else if self.battery_percent > 80.0 && !self.charging_limit.unwrap_or_default() {
-                90
-            } else if self.battery_percent > 65.0 {
-                80
-            } else if self.battery_percent > 35.0 {
-                50
-            } else if self.battery_percent > 20.0 {
-                35
-            } else if self.battery_percent > 14.0 {
-                20
-            } else if self.battery_percent > 9.0 {
-                10
-            } else if self.battery_percent > 5.0 {
-                5
-            } else {
-                0
-            };
-        let limited = if self.charging_limit.unwrap_or_default() {
-            "limited-"
-        } else {
-            ""
-        };
+        let limit = self.charging_limit.unwrap_or_default();
+        let levels = if limit { &LEVELS[..8] } else { &LEVELS[..] };
+        let percent = percent.round() as u8;
+        let level = levels
+            .iter()
+            .min_by_key(|level| level.abs_diff(percent))
+            .unwrap_or(&0);
+        let limited = if limit { "limited-" } else { "" };
         let charging = if on_battery { "" } else { "charging-" };
-        self.icon_name =
-            format!("cosmic-applet-battery-level-{battery_percent}-{limited}{charging}symbolic",);
+        self.icon_name = format!("cosmic-applet-battery-level-{level}-{limited}{charging}symbolic");
     }
 
     fn screen_brightness_percent(&self) -> Option<f64> {
