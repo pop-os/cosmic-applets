@@ -2066,12 +2066,13 @@ impl cosmic::Application for CosmicAppList {
 
                     if desktop_info.exec().is_some() {
                         if !toplevels.is_empty() {
-                            content =
-                                content.push(
+                            if !desktop_info.single_main_window() {
+                                content = content.push(
                                     menu_button(text::body(fl!("new-window"))).on_press(
                                         Message::Exec(Arc::clone(desktop_info), None, None),
                                     ),
                                 );
+                            }
                         } else if let Some(gpus) = self.gpus.as_ref() {
                             let default_idx = gpu_preference(desktop_info).preferred(gpus);
 
