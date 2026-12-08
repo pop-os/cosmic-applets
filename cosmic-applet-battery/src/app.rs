@@ -9,6 +9,7 @@ use crate::{
     config,
     dgpu::{Entry, GpuUpdate, dgpu_subscription},
     fl,
+    ups::{Ups, ups_subscription},
 };
 use cosmic::{
     Element, Task, app,
@@ -59,6 +60,49 @@ fn format_duration(duration: Duration) -> String {
     }
 }
 
+fn level_icon_name(percent: f64, charging: bool, limited: bool) -> String {
+    const LEVELS: [u8; 10] = [0, 5, 10, 20, 35, 50, 65, 80, 90, 100];
+    let levels = if limited { &LEVELS[..8] } else { &LEVELS[..] };
+    let percent = percent.round() as u8;
+    let level = levels
+        .iter()
+        .min_by_key(|level| level.abs_diff(percent))
+        .unwrap_or(&0);
+    let limited = if limited { "limited-" } else { "" };
+    let charging = if charging { "charging-" } else { "" };
+    format!("cosmic-applet-battery-level-{level}-{limited}{charging}symbolic")
+}
+
+fn level_row<'a>(
+    icon_name: &'a str,
+    name: String,
+    percent: f64,
+    on_battery: bool,
+    time_remaining: Duration,
+) -> Element<'a, Message> {
+    let description = text::caption(
+        if !on_battery || time_remaining == Duration::from_secs(0u64) {
+            format!("{percent:.0}%")
+        } else {
+            format!(
+                "{} {} ({percent:.0}%)",
+                format_duration(time_remaining),
+                fl!("until-empty"),
+            )
+        },
+    );
+
+    padded_control(
+        row![
+            icon::from_name(icon_name).size(24).symbolic(true),
+            column![text::body(name), description]
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .into()
+}
+
 pub fn run() -> cosmic::iced::Result {
     cosmic::applet::run::<CosmicBatteryApplet>(())
 }
@@ -75,6 +119,7 @@ struct CosmicBatteryApplet {
     core: cosmic::app::Core,
     config: BatteryAppletConfig,
     icon_name: String,
+    ups_icon_name: String,
     display_icon_name: String,
     charging_limit: Option<bool>,
     battery_percent: f64,
@@ -83,6 +128,7 @@ struct CosmicBatteryApplet {
     gpus: FxHashMap<PathBuf, GPUData>,
     update_trigger: Option<UnboundedSender<()>>,
     time_remaining: Duration,
+    ups: Option<Ups>,
     max_kbd_brightness: Option<i32>,
     kbd_brightness: Option<i32>,
     max_screen_brightness: Option<i32>,
@@ -103,34 +149,26 @@ impl CosmicBatteryApplet {
         percent = percent.clamp(0.0, 100.0);
         self.on_battery = on_battery;
         self.battery_percent = percent;
-        let battery_percent =
-            if self.battery_percent > 95.0 && !self.charging_limit.unwrap_or_default() {
-                100
-            } else if self.battery_percent > 80.0 && !self.charging_limit.unwrap_or_default() {
-                90
-            } else if self.battery_percent > 65.0 {
-                80
-            } else if self.battery_percent > 35.0 {
-                50
-            } else if self.battery_percent > 20.0 {
-                35
-            } else if self.battery_percent > 14.0 {
-                20
-            } else if self.battery_percent > 9.0 {
-                10
-            } else if self.battery_percent > 5.0 {
-                5
-            } else {
-                0
-            };
-        let limited = if self.charging_limit.unwrap_or_default() {
-            "limited-"
+        self.icon_name = level_icon_name(
+            percent,
+            !on_battery,
+            self.charging_limit.unwrap_or_default(),
+        );
+    }
+
+    fn shows_ups(&self) -> bool {
+        self.ups
+            .is_some_and(|ups| self.no_battery || (ups.on_battery && !self.on_battery))
+    }
+
+    fn panel_percent(&self) -> Option<f64> {
+        if self.shows_ups() {
+            self.ups.map(|ups| ups.percent)
+        } else if self.no_battery {
+            None
         } else {
-            ""
-        };
-        let charging = if on_battery { "" } else { "charging-" };
-        self.icon_name =
-            format!("cosmic-applet-battery-level-{battery_percent}-{limited}{charging}symbolic",);
+            Some(self.battery_percent)
+        }
     }
 
     fn screen_brightness_percent(&self) -> Option<f64> {
@@ -171,7 +209,9 @@ impl CosmicBatteryApplet {
     }
 
     fn panel_icon_name(&self) -> &str {
-        if self.no_battery {
+        if self.shows_ups() {
+            self.ups_icon_name.as_str()
+        } else if self.no_battery {
             if self.screen_brightness.is_some() {
                 self.display_icon_name.as_str()
             } else if self.kbd_brightness.is_some() {
@@ -199,6 +239,7 @@ enum Message {
     SetChargingLimit(bool),
     KeyboardBacklight(KeyboardBacklightUpdate),
     UpowerDevice(DeviceDbusEvent),
+    Ups(Option<Ups>),
     GpuInit(UnboundedSender<()>),
     GpuOn(PathBuf, String, Option<Vec<Entry>>),
     GpuOff(PathBuf),
@@ -416,6 +457,13 @@ impl cosmic::Application for CosmicBatteryApplet {
                     self.no_battery = true;
                 }
             },
+            Message::Ups(ups) => {
+                if let Some(ups) = ups {
+                    self.ups_icon_name =
+                        level_icon_name(ups.percent.clamp(0.0, 100.0), !ups.on_battery, false);
+                }
+                self.ups = ups;
+            }
             Message::KeyboardBacklight(event) => match event {
                 KeyboardBacklightUpdate::Sender(tx) => {
                     self.kbd_sender = Some(tx);
@@ -565,8 +613,10 @@ impl cosmic::Application for CosmicBatteryApplet {
                 .into(),
         ];
 
-        if self.config.show_percentage && !self.no_battery {
-            let text = format!("{:.0}%", self.battery_percent);
+        if self.config.show_percentage
+            && let Some(percent) = self.panel_percent()
+        {
+            let text = format!("{percent:.0}%");
 
             let t = if is_horizontal {
                 self.core.applet.text(text)
@@ -661,38 +711,32 @@ impl cosmic::Application for CosmicBatteryApplet {
             space_xxs, space_s, ..
         } = theme::active().cosmic().spacing;
 
-        let name = text::body(fl!("battery"));
-        let description = text::caption(
-            if !self.on_battery || self.time_remaining == Duration::from_secs(0u64) {
-                format!("{:.0}%", self.battery_percent)
-            } else {
-                format!(
-                    "{} {} ({:.0}%)",
-                    format_duration(self.time_remaining),
-                    fl!("until-empty"),
-                    self.battery_percent
-                )
-            },
-        );
-
-        let mut content: Vec<Element<'_, Message>> = if self.no_battery {
-            Vec::new()
-        } else {
-            vec![
-                padded_control(
-                    row![
-                        icon::from_name(&*self.icon_name).size(24).symbolic(true),
-                        column![name, description]
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .into(),
+        let mut content: Vec<Element<'_, Message>> = Vec::new();
+        if !self.no_battery {
+            content.push(level_row(
+                &self.icon_name,
+                fl!("battery"),
+                self.battery_percent,
+                self.on_battery,
+                self.time_remaining,
+            ));
+        }
+        if let Some(ups) = self.ups {
+            content.push(level_row(
+                &self.ups_icon_name,
+                fl!("ups"),
+                ups.percent,
+                ups.on_battery,
+                Duration::from_secs(ups.time_to_empty as u64),
+            ));
+        }
+        if !content.is_empty() {
+            content.push(
                 padded_control(divider::horizontal::default())
                     .padding([space_xxs, space_s])
                     .into(),
-            ]
-        };
+            );
+        }
         content.extend([
             menu_button(
                 row![
@@ -982,6 +1026,7 @@ impl cosmic::Application for CosmicBatteryApplet {
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             device_subscription(0).map(Message::UpowerDevice),
+            ups_subscription().map(Message::Ups),
             kbd_backlight_subscription(0).map(Message::KeyboardBacklight),
             power_profile_subscription(0).map(|event| match event {
                 PowerProfileUpdate::Update { profile } => Message::Profile(profile),
