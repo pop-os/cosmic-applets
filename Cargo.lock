@@ -1449,7 +1449,7 @@ dependencies = [
 [[package]]
 name = "cosmic-panel-config"
 version = "1.12.0"
-source = "git+https://github.com/pop-os/cosmic-panel#7e3dc12e50d80181b8f935a33e5896e3a76ec096"
+source = "git+https://github.com/pop-os/cosmic-panel#5e11c9629f61dffadfa7882c154ae3c7da2f430d"
 dependencies = [
  "anyhow",
  "cosmic-config",
@@ -7918,7 +7918,7 @@ checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
 [[package]]
 name = "xdg-shell-wrapper-config"
 version = "1.12.0"
-source = "git+https://github.com/pop-os/cosmic-panel#7e3dc12e50d80181b8f935a33e5896e3a76ec096"
+source = "git+https://github.com/pop-os/cosmic-panel#5e11c9629f61dffadfa7882c154ae3c7da2f430d"
 dependencies = [
  "serde",
  "wayland-protocols-wlr",
