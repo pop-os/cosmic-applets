@@ -12,3 +12,4 @@ until-empty = bis leer
 power-settings = Energie- und Akkueinstellungen ...
 dgpu-running = Dedizierte GPU ist aktiv und kann die Akkulaufzeit reduzieren
 dgpu-applications = Anwendungen, welche die dedizierte GPU { $gpu_name } nutzen
+battery-health = Zustand
