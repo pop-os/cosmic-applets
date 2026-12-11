@@ -96,6 +96,7 @@ struct CosmicBatteryApplet {
     zbus_connection: Option<zbus::Connection>,
     dragging_screen_brightness: bool,
     dragging_kbd_brightness: bool,
+    health: Option<(f32, f32)>,
 }
 
 impl CosmicBatteryApplet {
@@ -103,26 +104,10 @@ impl CosmicBatteryApplet {
         percent = percent.clamp(0.0, 100.0);
         self.on_battery = on_battery;
         self.battery_percent = percent;
-        let battery_percent =
-            if self.battery_percent > 95.0 && !self.charging_limit.unwrap_or_default() {
-                100
-            } else if self.battery_percent > 80.0 && !self.charging_limit.unwrap_or_default() {
-                90
-            } else if self.battery_percent > 65.0 {
-                80
-            } else if self.battery_percent > 35.0 {
-                50
-            } else if self.battery_percent > 20.0 {
-                35
-            } else if self.battery_percent > 14.0 {
-                20
-            } else if self.battery_percent > 9.0 {
-                10
-            } else if self.battery_percent > 5.0 {
-                5
-            } else {
-                0
-            };
+        let battery_percent = icon_level(
+            self.battery_percent,
+            self.charging_limit.unwrap_or_default(),
+        );
         let limited = if self.charging_limit.unwrap_or_default() {
             "limited-"
         } else {
@@ -401,6 +386,8 @@ impl cosmic::Application for CosmicBatteryApplet {
                             cosmic::Action::App(Message::InitChargingLimit(limit.ok()))
                         }));
                     }
+
+                    self.health = battery_health();
                     return Task::batch(tasks);
                 }
             }
@@ -677,14 +664,42 @@ impl cosmic::Application for CosmicBatteryApplet {
             },
         );
 
+        let health: Element<'_, Message> = match self.health {
+            Some((full, design)) => {
+                let percent = full / design * 100.0;
+                let level = icon_level(percent.into(), false);
+                row![
+                    icon::from_name(format!("cosmic-applet-battery-health-{level}-symbolic"))
+                        .size(24)
+                        .symbolic(true),
+                    column![
+                        text::body(format!("{} {percent:.0}%", fl!("battery-health"))),
+                        text::caption(format!("{full:.1} / {design:.1} Wh")),
+                    ],
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .into()
+            }
+            None => space::horizontal().into(),
+        };
+
         let mut content: Vec<Element<'_, Message>> = if self.no_battery {
             Vec::new()
         } else {
             vec![
                 padded_control(
+                    // Two equal halves: charge on the left, health on the right.
                     row![
-                        icon::from_name(&*self.icon_name).size(24).symbolic(true),
-                        column![name, description]
+                        row![
+                            icon::from_name(&*self.icon_name).size(24).symbolic(true),
+                            column![name, description],
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                        health,
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -1016,4 +1031,57 @@ impl cosmic::Application for CosmicBatteryApplet {
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
         Some(cosmic::applet::style())
     }
+}
+
+fn icon_level(percent: f64, limited: bool) -> u8 {
+    if percent > 95.0 && !limited {
+        100
+    } else if percent > 80.0 && !limited {
+        90
+    } else if percent > 65.0 {
+        80
+    } else if percent > 35.0 {
+        50
+    } else if percent > 20.0 {
+        35
+    } else if percent > 14.0 {
+        20
+    } else if percent > 9.0 {
+        10
+    } else if percent > 5.0 {
+        5
+    } else {
+        0
+    }
+}
+
+fn battery_health() -> Option<(f32, f32)> {
+    let read = |dir: &std::path::Path, name: &str| -> Option<f32> {
+        std::fs::read_to_string(dir.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+
+    let dir = std::fs::read_dir("/sys/class/power_supply")
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("BAT"))
+        })?;
+
+    let (full, design) =
+        if let (Some(f), Some(d)) = (read(&dir, "energy_full"), read(&dir, "energy_full_design")) {
+            (f / 1e6, d / 1e6)
+        } else {
+            let volts = read(&dir, "voltage_min_design")? / 1e6;
+            (
+                read(&dir, "charge_full")? / 1e6 * volts,
+                read(&dir, "charge_full_design")? / 1e6 * volts,
+            )
+        };
+    (design > 0.0).then_some((full, design))
 }
