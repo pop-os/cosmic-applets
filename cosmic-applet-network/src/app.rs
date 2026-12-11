@@ -891,7 +891,14 @@ impl CosmicNetworkApplet {
                         "network-wired-disconnected-symbolic",
                         ActiveConnectionInfo::WiFi { strength, .. },
                     ) => wifi_icon(*strength),
-                    (_, ActiveConnectionInfo::Wired { .. }) => "network-wired-symbolic",
+
+                    (_, ActiveConnectionInfo::Wired { .. }) => {
+                        match self.nm_state.nm_state.connectivity {
+                            ConnectivityState::Full => "network-wired-symbolic",
+                            ConnectivityState::Limited => "network-wired-acquiring-symbolic",
+                            _ => "network-wired-disconnected-symbolic",
+                        }
+                    }
                     _ => icon_name,
                 },
             )
