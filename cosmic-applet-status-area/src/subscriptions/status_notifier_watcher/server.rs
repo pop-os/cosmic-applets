@@ -30,8 +30,10 @@ impl StatusNotifierWatcher {
         service: &str,
         #[zbus(header)] hdr: Header<'_>,
         #[zbus(signal_emitter)] ctxt: SignalEmitter<'_>,
-    ) {
-        let sender = hdr.sender().unwrap();
+    ) -> zbus::fdo::Result<()> {
+        let sender = hdr
+            .sender()
+            .ok_or_else(|| zbus::fdo::Error::Failed("no sender".to_string()))?;
         let service = if service.starts_with('/') {
             format!("{sender}{service}")
         } else {
@@ -40,12 +42,13 @@ impl StatusNotifierWatcher {
 
         // Ignore duplicate
         if !self.items.iter().any(|(a, b)| (a, b) == (sender, &service)) {
-            Self::status_notifier_item_registered(&ctxt, &service)
-                .await
-                .unwrap();
+            if let Err(err) = Self::status_notifier_item_registered(&ctxt, &service).await {
+                tracing::error!("Failed to announce {service}: {err}");
+            }
 
             self.items.push((sender.to_owned(), service));
         }
+        Ok(())
     }
 
     fn register_status_notifier_host(&self, _service: &str) {
@@ -92,8 +95,7 @@ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
     let interface = connection
         .object_server()
         .interface::<_, StatusNotifierWatcher>(OBJECT_PATH)
-        .await
-        .unwrap();
+        .await?;
     let dbus_proxy = DBusProxy::new(connection).await?;
     let mut name_owner_changed_stream = dbus_proxy.receive_name_owner_changed().await?;
 
@@ -127,11 +129,15 @@ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
                     .iter()
                     .position(|(unique_name, _)| unique_name == name)
                 {
-                    let ctxt = SignalEmitter::new(&connection, OBJECT_PATH).unwrap();
                     let service = interface.items.remove(idx).1;
-                    StatusNotifierWatcher::status_notifier_item_unregistered(&ctxt, &service)
+                    if let Ok(ctxt) = SignalEmitter::new(&connection, OBJECT_PATH)
+                        && let Err(err) = StatusNotifierWatcher::status_notifier_item_unregistered(
+                            &ctxt, &service,
+                        )
                         .await
-                        .unwrap();
+                    {
+                        tracing::error!("Failed to announce the removal of {service}: {err}");
+                    }
                 }
             }
         }
