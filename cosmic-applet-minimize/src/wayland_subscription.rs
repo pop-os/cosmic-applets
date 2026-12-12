@@ -32,7 +32,9 @@ pub fn wayland_subscription() -> iced::Subscription<WaylandUpdate> {
                 let _ = std::thread::spawn(move || {
                     runtime.block_on(async move {
                         _ = output.send(WaylandUpdate::Init(calloop_tx)).await;
-                        wayland_handler(output.clone(), calloop_rx);
+                        if let Err(err) = wayland_handler(output.clone(), calloop_rx) {
+                            tracing::error!("Wayland handler failed: {err}");
+                        }
                         tracing::error!("Wayland handler thread died");
                         _ = output.send(WaylandUpdate::Finished).await;
                     });
