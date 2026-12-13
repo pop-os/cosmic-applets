@@ -243,40 +243,45 @@ impl Model {
                             self.sources.id.len() - 1
                         };
 
-                    if let Some(name) = node
-                        .device_id
-                        .zip(node.card_profile_device)
-                        .map(|(device_id, node_card_profile_device)| {
-                            let routes = self.device_routes.get(device_id)?;
-                            for route in routes {
-                                if route.is_sink || matches!(route.availability, Availability::No) {
-                                    continue;
-                                }
+                    let mut display_name = None;
+                    let mut unplugged = false;
 
-                                if route.devices.contains(&node_card_profile_device) {
-                                    return Some(node_name(
-                                        &self.translate(&route.description),
-                                        &self.sources.description[pos],
-                                    ));
-                                }
+                    if let Some((device_id, node_card_profile_device)) =
+                        node.device_id.zip(node.card_profile_device)
+                        && let Some(routes) = self.device_routes.get(device_id)
+                    {
+                        for route in routes {
+                            if route.is_sink || !route.devices.contains(&node_card_profile_device) {
+                                continue;
                             }
 
-                            None
-                        })
-                        .unwrap_or_else(|| {
-                            Some(node_name(
-                                &node.device_profile_description,
+                            if matches!(route.availability, Availability::No) {
+                                unplugged = true;
+                                continue;
+                            }
+
+                            display_name = Some(node_name(
+                                &self.translate(&route.description),
                                 &self.sources.description[pos],
-                            ))
-                        })
-                    {
-                        self.sources.display[pos] = name;
-                        self.sources.dropdown_sort();
-                    } else {
+                            ));
+                            break;
+                        }
+                    }
+
+                    let name = if let Some(name) = display_name {
+                        name
+                    } else if unplugged {
                         // Remove sources that are unplugged.
                         self.sources.remove(node_id);
                         return;
-                    }
+                    } else {
+                        node_name(
+                            &node.device_profile_description,
+                            &self.sources.description[pos],
+                        )
+                    };
+                    self.sources.display[pos] = name;
+                    self.sources.dropdown_sort();
 
                     if let Some(default_node_id) = self.default_source
                         && default_node_id == node_id
@@ -392,4 +397,157 @@ fn node_name(route: &str, node: &str) -> Arc<str> {
         [route, " - ", node].concat()
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use audio_client::NodeInfo;
+
+    fn source_node(
+        name: &str,
+        description: &str,
+        profile_description: &str,
+        device_id: Option<u32>,
+        card_profile_device: Option<u32>,
+    ) -> NodeInfo {
+        NodeInfo {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            device_profile_description: profile_description.to_owned(),
+            device_id,
+            card_profile_device,
+            is_sink: false,
+        }
+    }
+
+    fn input_route(description: &str, devices: Vec<u32>, availability: Availability) -> RouteInfo {
+        RouteInfo {
+            description: description.to_owned(),
+            devices,
+            availability,
+            is_sink: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pro_audio_source_is_kept_with_fallback_name() {
+        let mut model = Model::default();
+
+        // Standard ACP route exists on device 46 for card_profile_device 2, not 1 (Pro Audio).
+        model.update(audio_client::Event::Route(
+            46,
+            0,
+            input_route("Microphone", vec![2], Availability::Unknown),
+        ));
+
+        model.update(audio_client::Event::Node(
+            62,
+            source_node(
+                "alsa_input.usb-GeneralPlus_USB_Audio_Device-00.pro-input-0",
+                "USB Audio Device",
+                "Pro",
+                Some(46),
+                Some(1),
+            ),
+        ));
+        model.update(audio_client::Event::DefaultSource(62));
+        model.update(audio_client::Event::NodeVolume(62, 100, None));
+        model.update(audio_client::Event::NodeMute(62, true));
+
+        assert_eq!(model.sources.id, vec![62]);
+        assert_eq!(model.sources.display[0].as_ref(), "Pro - USB Audio Device");
+        assert_eq!(model.sources.active(), Some(0));
+        assert_eq!(model.active_source.volume, 100);
+        assert!(model.active_source.mute);
+    }
+
+    #[test]
+    fn source_before_routes_is_kept_and_renamed_on_active_route() {
+        let mut model = Model::default();
+
+        model.update(audio_client::Event::Node(
+            92,
+            source_node(
+                "alsa_input.pci-0000_00_1f.3.mic",
+                "Built-in Audio",
+                "Analog Stereo",
+                Some(50),
+                Some(5),
+            ),
+        ));
+
+        assert_eq!(model.sources.id, vec![92]);
+        assert_eq!(
+            model.sources.display[0].as_ref(),
+            "Analog Stereo - Built-in Audio"
+        );
+
+        model.update(audio_client::Event::ActiveRoute(
+            50,
+            0,
+            input_route("Digital Microphone", vec![5], Availability::Unknown),
+        ));
+
+        assert_eq!(
+            model.sources.display[0].as_ref(),
+            "Digital Microphone - Built-in Audio"
+        );
+    }
+
+    #[test]
+    fn unplugged_source_is_removed() {
+        let mut model = Model::default();
+
+        model.update(audio_client::Event::Route(
+            47,
+            0,
+            input_route("Microphone", vec![2], Availability::No),
+        ));
+        model.update(audio_client::Event::Node(
+            70,
+            source_node(
+                "alsa_input.pci-0000_05_00.6.analog-stereo",
+                "Ryzen Audio",
+                "Analog Stereo",
+                Some(47),
+                Some(2),
+            ),
+        ));
+
+        assert!(model.sources.id.is_empty());
+    }
+
+    #[test]
+    fn source_with_unavailable_and_available_routes_is_kept() {
+        let mut model = Model::default();
+
+        model.update(audio_client::Event::Route(
+            47,
+            0,
+            input_route("Headset Microphone", vec![2], Availability::No),
+        ));
+        model.update(audio_client::Event::Route(
+            47,
+            1,
+            input_route("Internal Microphone", vec![2], Availability::Yes),
+        ));
+        model.update(audio_client::Event::Node(
+            70,
+            source_node(
+                "alsa_input.pci-0000_05_00.6.analog-stereo",
+                "Ryzen Audio",
+                "Analog Stereo",
+                Some(47),
+                Some(2),
+            ),
+        ));
+
+        assert_eq!(model.sources.id, vec![70]);
+        assert_eq!(
+            model.sources.display[0].as_ref(),
+            "Internal Microphone - Ryzen Audio"
+        );
+    }
 }
