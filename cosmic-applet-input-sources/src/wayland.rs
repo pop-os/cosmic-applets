@@ -133,7 +133,13 @@ impl SeatHandler for AppData {
 }
 
 fn thread(conn: Connection, sender: mpsc::Sender<Event>) {
-    let (globals, mut event_queue) = registry_queue_init(&conn).unwrap();
+    let (globals, mut event_queue) = match registry_queue_init(&conn) {
+        Ok(ok) => ok,
+        Err(err) => {
+            tracing::error!("Failed to get the Wayland globals: {err}");
+            std::process::exit(1);
+        }
+    };
     let qh = event_queue.handle();
     let registry_state = RegistryState::new(&globals);
     let seat_state = SeatState::new(&globals, &qh);
@@ -147,7 +153,10 @@ fn thread(conn: Connection, sender: mpsc::Sender<Event>) {
         sender,
     };
     loop {
-        event_queue.blocking_dispatch(&mut app_data).unwrap();
+        if let Err(err) = event_queue.blocking_dispatch(&mut app_data) {
+            tracing::error!("Wayland connection lost: {err}");
+            std::process::exit(1);
+        }
     }
 }
 
