@@ -97,14 +97,23 @@ impl StatusNotifierItem {
                 async move {
                     let initial = futures::stream::once(get_layout(menu_proxy.clone()));
 
-                    let layout_updated = menu_proxy.receive_layout_updated().await.unwrap();
-                    let props_updated =
-                        menu_proxy.receive_items_properties_updated().await.unwrap();
+                    let layout_updated = menu_proxy
+                        .receive_layout_updated()
+                        .await
+                        .inspect_err(|err| {
+                            tracing::error!("Failed to watch the menu layout: {err}")
+                        })
+                        .ok();
+                    let props_updated = menu_proxy
+                        .receive_items_properties_updated()
+                        .await
+                        .inspect_err(|err| tracing::error!("Failed to watch the menu items: {err}"))
+                        .ok();
 
                     // Merge both streams - any update triggers a layout refetch
                     let updates = futures::stream_select!(
-                        layout_updated.map(|_| ()),
-                        props_updated.map(|_| ())
+                        futures::stream::iter(layout_updated).flatten().map(|_| ()),
+                        futures::stream::iter(props_updated).flatten().map(|_| ())
                     )
                     .then(move |()| get_layout(menu_proxy.clone()));
 
@@ -145,9 +154,13 @@ impl StatusNotifierItem {
             |Wrapper { item_proxy, .. }| {
                 let item_proxy = item_proxy.clone();
                 async move {
-                    let new_icon_stream = item_proxy.receive_new_icon().await.unwrap();
+                    let new_icon_stream = item_proxy
+                        .receive_new_icon()
+                        .await
+                        .inspect_err(|err| tracing::error!("Failed to watch the icon: {err}"))
+                        .ok();
                     futures::stream::once(async {})
-                        .chain(new_icon_stream.map(|_| ()))
+                        .chain(futures::stream::iter(new_icon_stream).flatten().map(|_| ()))
                         .then(move |()| icon_events(item_proxy.clone()))
                 }
                 .flatten_stream()
