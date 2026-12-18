@@ -156,17 +156,14 @@ pub fn run() -> iced::Result {
         path.push(&filename);
         if let Ok(bytes) = fs::read_to_string(&path)
             && let Ok(entry) = DesktopEntry::from_str(&path, &bytes, Some(&locales))
+            && let Some(exec) = entry.exec()
         {
             desktop = Some(Desktop {
-                name: entry.name(&locales).map_or_else(
-                    || panic!("Desktop file '{filename}' doesn't have `Name`"),
-                    |x| x.to_string(),
-                ),
+                name: entry
+                    .name(&locales)
+                    .map_or_else(|| id.clone(), |x| x.to_string()),
                 icon: entry.icon().map(|x| icon::from_name(x).handle()),
-                exec: entry.exec().map_or_else(
-                    || panic!("Desktop file '{filename}' doesn't have `Exec`"),
-                    |x| x.to_string(),
-                ),
+                exec: exec.to_string(),
             });
             break;
         }
