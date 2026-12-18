@@ -1,0 +1,12 @@
+cancel = Bekor qiliş
+connected = Ulangan
+confirm = Tasdiqlaş
+bluetooth = Bluetooth
+other-devices = Boşqa Bluetooth qurilmalari
+settings = Bluetooth sozlamalari...
+confirm-pin = Quyidagi PIN kod { $deviceName } qurilmasida körsatilgan kodga mosligini tasdiqlang
+unsuccessful = Juftlab bölmadi
+check-device = { $deviceName } yoqilganini, aloqa doirasida ekanini va juftlaşga tayyorligini tekşiring.
+try-again = Qayta uriniş
+discoverable = Qidiruvda körinadi
+pairable = Juftlaş mumkin

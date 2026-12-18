@@ -1,8 +1,8 @@
 power = Barošana
 settings = Iestatījumi...
-lock-screen = Bloķēt ekrānu
+lock-screen = Slēgt ekrānu
 lock-screen-shortcut = Super + Escape
-log-out = Atteikties
+log-out = Izrakstīties
 log-out-shortcut = Super + Shift + Escape
 suspend = Iesnaudināt
 restart = Pārstartēt
@@ -22,7 +22,7 @@ confirm-title =
         [restart] { restart }
         [suspend] { suspend }
         [shutdown] { shutdown }
-        [log-out] Aizvērt visas lietotnes un atteikties
+        [log-out] Aizvērt visas lietotnes un izrakstīties
        *[other] Veikt atlasīto darbību
     } tagad?
 confirm-body =
@@ -30,7 +30,7 @@ confirm-body =
         [restart] tiks pārstartēta
         [suspend] tiks iesnaudināta
         [shutdown] tiks izslēgta
-        [lock-screen] bloķēs ekrānu
-        [log-out] atteiksies
+        [lock-screen] slēgs ekrānu
+        [log-out] izrakstīs lietotāju
        *[other] veiks atlasīto darbību
     } automātiski pēc { $countdown } s.
