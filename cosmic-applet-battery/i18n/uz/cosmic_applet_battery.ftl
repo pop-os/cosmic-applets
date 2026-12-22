@@ -1,0 +1,14 @@
+battery = Batareya
+battery-desc = Quvvat sarfi va unumdorlik pastroq böladi.
+balanced = Muvozanatli
+balanced-desc = Standart unumdorlik va batareya sarfi.
+performance = Yuqori unumdorlik
+performance-desc = Unumdorlik va quvvat sarfi yuqori böladi.
+max-charge = Zaryad çegarasini 80% qilib belgilaş batareyaning xizmat muddatini uzaytiradi
+seconds = s
+minutes = daq
+hours = soat
+until-empty = quvvati tugagunça
+power-settings = Quvvat va batareya sozlamalari...
+dgpu-running = Alohida videokarta faol va batareya quvvatini tezroq sarflaşi mumkin
+dgpu-applications = { $gpu_name } alohida videokartasidan foydalanayotgan ilovalar

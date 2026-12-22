@@ -1,10 +1,10 @@
 tile-windows = Automātiski izklāt logus
 tile-current = Izklāt pašreizējās darba vietas logus
-shortcuts = Īsinājumtaustiņi
+shortcuts = Saīsnes
 navigate-windows = Pārvietoties starp logiem
 move-window = Pārvietot logu
 toggle-floating-window = Pārslēgt peldošo logu
-view-all-shortcuts = Skatīt visus īsinājumtaustiņus...
+view-all-shortcuts = Skatīt visas saīsnes...
 active-hint = Aktīvā loga norāde
 gaps = Atstarpes
 floating-window-exceptions = Peldošo logu izņēmumi...
