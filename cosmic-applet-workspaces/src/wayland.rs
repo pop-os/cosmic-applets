@@ -52,55 +52,8 @@ pub fn spawn_workspaces(tx: mpsc::Sender<Vec<Workspace>>) -> SyncSender<Workspac
 
     if let Ok(conn) = conn {
         std::thread::spawn(move || {
-            let configured_output = std::env::var("COSMIC_PANEL_OUTPUT")
-                .ok()
-                .unwrap_or_default();
-            let mut event_loop = calloop::EventLoop::<State>::try_new().unwrap();
-            let loop_handle = event_loop.handle();
-            let (globals, event_queue) = registry_queue_init(&conn).unwrap();
-            let qhandle = event_queue.handle();
-
-            WaylandSource::new(conn, event_queue)
-                .insert(loop_handle)
-                .unwrap();
-
-            let registry_state = RegistryState::new(&globals);
-            let mut state = State {
-                // Must be before `WorkspaceState`
-                output_state: OutputState::new(&globals, &qhandle),
-                configured_output,
-                workspace_state: WorkspaceState::new(&registry_state, &qhandle),
-                registry_state,
-                expected_output: None,
-                tx,
-                running: true,
-                have_workspaces: false,
-            };
-            let loop_handle = event_loop.handle();
-            loop_handle
-                .insert_source(workspaces_rx, |e, (), state| match e {
-                    Event::Msg(WorkspaceEvent::Activate(handle)) => {
-                        handle.activate();
-                        if let Ok(workspace_manager) =
-                            state.workspace_state.workspace_manager().get()
-                        {
-                            workspace_manager.commit();
-                        }
-                    }
-                    Event::Closed => {
-                        if let Ok(workspace_manager) =
-                            state.workspace_state.workspace_manager().get()
-                        {
-                            for g in state.workspace_state.workspace_groups() {
-                                g.handle.destroy();
-                            }
-                            workspace_manager.stop();
-                        }
-                    }
-                })
-                .unwrap();
-            while state.running {
-                event_loop.dispatch(None, &mut state).unwrap();
+            if let Err(err) = wayland_handler(conn, tx, workspaces_rx) {
+                tracing::error!("Wayland handler failed: {err}");
             }
         });
     } else {
@@ -109,6 +62,60 @@ pub fn spawn_workspaces(tx: mpsc::Sender<Vec<Workspace>>) -> SyncSender<Workspac
     }
 
     workspaces_tx
+}
+
+fn wayland_handler(
+    conn: Connection,
+    tx: mpsc::Sender<Vec<Workspace>>,
+    workspaces_rx: Channel<WorkspaceEvent>,
+) -> anyhow::Result<()> {
+    let configured_output = std::env::var("COSMIC_PANEL_OUTPUT")
+        .ok()
+        .unwrap_or_default();
+    let mut event_loop = calloop::EventLoop::<State>::try_new()?;
+    let loop_handle = event_loop.handle();
+    let (globals, event_queue) = registry_queue_init(&conn)?;
+    let qhandle = event_queue.handle();
+
+    WaylandSource::new(conn, event_queue)
+        .insert(loop_handle)
+        .map_err(|err| err.error)?;
+
+    let registry_state = RegistryState::new(&globals);
+    let mut state = State {
+        // Must be before `WorkspaceState`
+        output_state: OutputState::new(&globals, &qhandle),
+        configured_output,
+        workspace_state: WorkspaceState::new(&registry_state, &qhandle),
+        registry_state,
+        expected_output: None,
+        tx,
+        running: true,
+        have_workspaces: false,
+    };
+    let loop_handle = event_loop.handle();
+    loop_handle
+        .insert_source(workspaces_rx, |e, (), state| match e {
+            Event::Msg(WorkspaceEvent::Activate(handle)) => {
+                handle.activate();
+                if let Ok(workspace_manager) = state.workspace_state.workspace_manager().get() {
+                    workspace_manager.commit();
+                }
+            }
+            Event::Closed => {
+                if let Ok(workspace_manager) = state.workspace_state.workspace_manager().get() {
+                    for g in state.workspace_state.workspace_groups() {
+                        g.handle.destroy();
+                    }
+                    workspace_manager.stop();
+                }
+            }
+        })
+        .map_err(|err| err.error)?;
+    while state.running {
+        event_loop.dispatch(None, &mut state)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
