@@ -28,3 +28,6 @@ libcosmic.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-log.workspace = true
+calloop-wayland-source = { version = "0.4", features = ["log"] }
+wayland-backend = { version = "0.3", features = ["log"] }
+wayland-client = { version = "0.31", features = ["log"] }

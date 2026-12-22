@@ -54,7 +54,7 @@ async fn connect() -> zbus::Result<(zbus::Connection, client::EventStream)> {
 
     // Start `StatusNotifierWatcher` service, if there isn't one running already
     if let Err(err) = crate::status_notifier_watcher::cosmic_register(&connection).await {
-        eprintln!("Failed to start status notifier watcher: {}", err);
+        tracing::error!("Failed to start status notifier watcher: {}", err);
     }
 
     // Connect client and listen for registered/unregistered
