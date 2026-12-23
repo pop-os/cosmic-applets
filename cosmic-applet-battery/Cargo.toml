@@ -24,6 +24,9 @@ udev = "0.9"
 zbus.workspace = true
 serde.workspace = true
 
+[dependencies.cosmic-settings-varlink-client]
+git = "https://github.com/pop-os/cosmic-settings-daemon"
+
 [dependencies.cosmic-settings-upower-subscription]
 git = "https://github.com/pop-os/cosmic-settings"
 # path = "../../cosmic-settings/subscriptions/upower"

@@ -1038,7 +1038,6 @@ dependencies = [
  "url",
  "urlencoding",
  "zbus 6.6.0",
- "zlink",
 ]
 
 [[package]]
@@ -1051,6 +1050,7 @@ dependencies = [
  "cosmic-launch",
  "cosmic-settings-daemon-subscription",
  "cosmic-settings-upower-subscription",
+ "cosmic-settings-varlink-client",
  "drm 0.14.1",
  "futures",
  "i18n-embed",
@@ -1504,7 +1504,7 @@ dependencies = [
 [[package]]
 name = "cosmic-settings-audio-client"
 version = "1.12.0"
-source = "git+https://github.com/pop-os/cosmic-settings-daemon#ce59aedbff6b427094cfee094d9baaf76263967a"
+source = "git+https://github.com/pop-os/cosmic-settings-daemon#a07777a73e48a994dbfedc81ce9645764187014d"
 dependencies = [
  "cosmic-settings-audio-core",
  "dirs",
@@ -1520,7 +1520,7 @@ dependencies = [
 [[package]]
 name = "cosmic-settings-audio-core"
 version = "1.12.0"
-source = "git+https://github.com/pop-os/cosmic-settings-daemon#ce59aedbff6b427094cfee094d9baaf76263967a"
+source = "git+https://github.com/pop-os/cosmic-settings-daemon#a07777a73e48a994dbfedc81ce9645764187014d"
 dependencies = [
  "dirs",
  "ron",
@@ -1531,7 +1531,7 @@ dependencies = [
 [[package]]
 name = "cosmic-settings-config"
 version = "1.12.0"
-source = "git+https://github.com/pop-os/cosmic-settings-daemon#ce59aedbff6b427094cfee094d9baaf76263967a"
+source = "git+https://github.com/pop-os/cosmic-settings-daemon#a07777a73e48a994dbfedc81ce9645764187014d"
 dependencies = [
  "cosmic-config",
  "ron",
@@ -1574,6 +1574,16 @@ dependencies = [
  "tokio-stream",
  "upower-zbus",
  "zbus 6.6.0",
+]
+
+[[package]]
+name = "cosmic-settings-varlink-client"
+version = "1.12.0"
+source = "git+https://github.com/pop-os/cosmic-settings-daemon#a07777a73e48a994dbfedc81ce9645764187014d"
+dependencies = [
+ "dirs",
+ "serde",
+ "zlink",
 ]
 
 [[package]]
@@ -8319,26 +8329,26 @@ checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
 
 [[package]]
 name = "zlink"
-version = "0.8.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "198be428106fe2987e3c014daadf976120909f4a765587341c9d4c2624912d61"
+checksum = "7128d890d210436533fa788dc12596271367f778d0a71ed2fb4621143410b5d3"
 dependencies = [
  "zlink-core",
  "zlink-smol",
  "zlink-tokio",
+ "zlink-zruntime",
 ]
 
 [[package]]
 name = "zlink-core"
-version = "0.8.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24a314bfe2e205db0b9cc286abc09b08f34837a06dd709b10ef7cf28bd622e4f"
+checksum = "d7d2410708ec49eabe652ed962444931e4cc0a0c59ada4f314c640dd2f686bb0"
 dependencies = [
  "futures-util",
  "itoa",
  "libc",
  "pin-project-lite",
- "rustix 1.1.6",
  "ryu",
  "serde",
  "serde_json",
@@ -8346,34 +8356,35 @@ dependencies = [
  "zlink-idl",
  "zlink-macros",
  "zlink-names",
+ "zocket",
 ]
 
 [[package]]
 name = "zlink-idl"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9beafa91ab0672e1a2adc828cac4163152156d54046a0cad298807e290153ccf"
+checksum = "ae2aae54975a5bd51c182253e990392f51fde84e9709666118be29dee32136ef"
 dependencies = [
  "zlink-names",
 ]
 
 [[package]]
 name = "zlink-macros"
-version = "0.8.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad68b7baceb8afe7b0b21e408961f6a9d28fe5f10e02b19ef15b7ac3be39fc90"
+checksum = "192c3a81bccb0217dc804fe5560b479a2b1f4c50f65ede2a032a5937aa68d53a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
  "zlink-names",
 ]
 
 [[package]]
 name = "zlink-names"
-version = "0.8.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3e2019f3c1186761aee19689ba2f99e659ec7f0d637ad1ee96f22a54434e743a"
+checksum = "28ab5d451051ea5bd8a8bd27c611f64619626ef4ee02e17c6182a91f3994bfc0"
 dependencies = [
  "serde",
  "winnow 0.7.15",
@@ -8382,14 +8393,12 @@ dependencies = [
 
 [[package]]
 name = "zlink-smol"
-version = "0.8.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43f8b15370cace714c53983a91688004407f897eb1cf9b877b3e9df9330a26aa"
+checksum = "8b6339417b08070797f0d8ebc3178a45ca8c81ec58a451afacc549f40ae4794a"
 dependencies = [
  "async-broadcast",
- "async-channel",
  "async-io",
- "futures-lite",
  "futures-util",
  "pin-project-lite",
  "zlink-core",
@@ -8397,9 +8406,9 @@ dependencies = [
 
 [[package]]
 name = "zlink-tokio"
-version = "0.8.0"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a46c4f9f765ecac29e50b21dc5c73185a2c2885a3d1ca1485ff1a97d96bc1538"
+checksum = "f09818bda18c7ccc3e529d39f69a08c2d611b8ee17900429472f35427ede5d8a"
 dependencies = [
  "futures-util",
  "pin-project-lite",
@@ -8409,10 +8418,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "zlink-zruntime"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f58c1d72fbce2b8a6bf4047a62966da99ae7f1730d28cbaa73195a649d777e4"
+dependencies = [
+ "futures-util",
+ "zlink-core",
+ "zruntime",
+]
+
+[[package]]
 name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zocket"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1011bb7a399425406a26c6f596feccb54832e0aa26faec7281561a5c514cc1"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "zruntime"

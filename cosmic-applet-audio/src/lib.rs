@@ -630,7 +630,7 @@ impl cosmic::Application for Audio {
                             let mut client = match audio_client::connect().await {
                                 Ok(client) => client,
                                 Err(why) => {
-                                    if let zlink::Error::Io(ref why) = why
+                                    if let audio_client::zlink::Error::Io(ref why) = why
                                         && why.kind() == std::io::ErrorKind::NotFound
                                     {
                                         tracing::error!(
