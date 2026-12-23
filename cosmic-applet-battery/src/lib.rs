@@ -6,6 +6,7 @@ mod backend;
 mod config;
 mod dgpu;
 mod localize;
+mod ups;
 
 use localize::localize;
 
