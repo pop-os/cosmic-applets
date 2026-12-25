@@ -695,74 +695,77 @@ impl cosmic::Application for CosmicBatteryApplet {
                     .into(),
             ]
         };
-        content.extend([
-            menu_button(
-                row![
-                    column![
-                        text::body(fl!("battery")),
-                        text::caption(fl!("battery-desc"))
+        
+        if self.power_profile_sender.is_some() {
+            content.extend([
+                menu_button(
+                    row![
+                        column![
+                            text::body(fl!("battery")),
+                            text::caption(fl!("battery-desc"))
+                        ]
+                        .width(Length::Fill),
+                        if matches!(self.power_profile, Power::Battery) {
+                            container(
+                                icon::from_name("emblem-ok-symbolic")
+                                    .size(12)
+                                    .symbolic(true),
+                            )
+                        } else {
+                            container(space::horizontal().width(1.0))
+                        }
                     ]
-                    .width(Length::Fill),
-                    if matches!(self.power_profile, Power::Battery) {
-                        container(
-                            icon::from_name("emblem-ok-symbolic")
-                                .size(12)
-                                .symbolic(true),
-                        )
-                    } else {
-                        container(space::horizontal().width(1.0))
-                    }
-                ]
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::SelectProfile(Power::Battery))
-            .into(),
-            menu_button(
-                row![
-                    column![
-                        text::body(fl!("balanced")),
-                        text::caption(fl!("balanced-desc"))
-                    ]
-                    .width(Length::Fill),
-                    if matches!(self.power_profile, Power::Balanced) {
-                        container(
-                            icon::from_name("emblem-ok-symbolic")
-                                .size(12)
-                                .symbolic(true),
-                        )
-                    } else {
-                        container(space::horizontal().width(1.0))
-                    }
-                ]
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::SelectProfile(Power::Balanced))
-            .into(),
-            menu_button(
-                row![
-                    column![
-                        text::body(fl!("performance")),
-                        text::caption(fl!("performance-desc"))
-                    ]
-                    .width(Length::Fill),
-                    if matches!(self.power_profile, Power::Performance) {
-                        container(
-                            icon::from_name("emblem-ok-symbolic")
-                                .size(12)
-                                .symbolic(true),
-                        )
-                    } else {
-                        container(space::horizontal().width(1.0))
-                    }
-                ]
-                .align_y(Alignment::Center),
-            )
-            .on_press(Message::SelectProfile(Power::Performance))
-            .into(),
-            padded_control(divider::horizontal::default())
-                .padding([space_xxs, space_s])
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectProfile(Power::Battery))
                 .into(),
-        ]);
+                menu_button(
+                    row![
+                        column![
+                            text::body(fl!("balanced")),
+                            text::caption(fl!("balanced-desc"))
+                        ]
+                        .width(Length::Fill),
+                        if matches!(self.power_profile, Power::Balanced) {
+                            container(
+                                icon::from_name("emblem-ok-symbolic")
+                                    .size(12)
+                                    .symbolic(true),
+                            )
+                        } else {
+                            container(space::horizontal().width(1.0))
+                        }
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectProfile(Power::Balanced))
+                .into(),
+                menu_button(
+                    row![
+                        column![
+                            text::body(fl!("performance")),
+                            text::caption(fl!("performance-desc"))
+                        ]
+                        .width(Length::Fill),
+                        if matches!(self.power_profile, Power::Performance) {
+                            container(
+                                icon::from_name("emblem-ok-symbolic")
+                                    .size(12)
+                                    .symbolic(true),
+                            )
+                        } else {
+                            container(space::horizontal().width(1.0))
+                        }
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .on_press(Message::SelectProfile(Power::Performance))
+                .into(),
+                padded_control(divider::horizontal::default())
+                    .padding([space_xxs, space_s])
+                    .into(),
+            ]);
+        }
 
         if let Some(charging_limit) = self.charging_limit
             && !self.no_battery
