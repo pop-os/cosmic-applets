@@ -350,6 +350,18 @@ fn wifi_icon(strength: u8) -> &'static str {
     }
 }
 
+fn wifi_icon_secure(strength: u8) -> &'static str {
+    if strength < 25 {
+        "network-wireless-secure-signal-weak-symbolic"
+    } else if strength < 50 {
+        "network-wireless-secure-signal-ok-symbolic"
+    } else if strength < 75 {
+        "network-wireless-secure-signal-good-symbolic"
+    } else {
+        "network-wireless-secure-signal-excellent-symbolic"
+    }
+}
+
 fn scrollable_list<'a>(
     items: impl IntoIterator<Item = Element<'a, Message>>,
 ) -> Element<'a, Message> {
@@ -1785,11 +1797,22 @@ impl cosmic::Application for CosmicNetworkApplet {
                         continue;
                     }
                     let ip_elements = ip_address_elements(ip4_address, ip6_address);
+                    let is_secure_ap = self
+                        .nm_state
+                        .nm_state
+                        .known_access_points
+                        .iter()
+                        .find(|ap| ap.ssid.as_ref() == name)
+                        .is_some_and(|ap| ap.network_type != NetworkType::Open);
                     let mut btn_content = vec![
-                        icon::from_name(wifi_icon(*strength))
-                            .size(24)
-                            .symbolic(true)
-                            .into(),
+                        icon::from_name(if is_secure_ap {
+                            wifi_icon_secure(*strength)
+                        } else {
+                            wifi_icon(*strength)
+                        })
+                        .size(24)
+                        .symbolic(true)
+                        .into(),
                         column::with_children([
                             text::body(name).into(),
                             column::with_children(ip_elements).into(),
@@ -2021,10 +2044,14 @@ impl cosmic::Application for CosmicNetworkApplet {
                 btn_content.push(ssid.into());
             } else {
                 btn_content.push(
-                    icon::from_name(wifi_icon(known.strength))
-                        .size(24)
-                        .symbolic(true)
-                        .into(),
+                    icon::from_name(if known.network_type != NetworkType::Open {
+                        wifi_icon_secure(known.strength)
+                    } else {
+                        wifi_icon(known.strength)
+                    })
+                    .size(24)
+                    .symbolic(true)
+                    .into(),
                 );
                 btn_content.push(ssid.into());
             }
@@ -2254,9 +2281,13 @@ impl cosmic::Application for CosmicNetworkApplet {
                     let button = menu_button(
                         row::with_children([
                             Element::from(
-                                icon::from_name(wifi_icon(ap.strength))
-                                    .size(16)
-                                    .symbolic(true),
+                                icon::from_name(if ap.network_type != NetworkType::Open {
+                                    wifi_icon_secure(ap.strength)
+                                } else {
+                                    wifi_icon(ap.strength)
+                                })
+                                .size(16)
+                                .symbolic(true),
                             ),
                             text::body(ap.ssid.as_ref())
                                 .align_y(Alignment::Center)
