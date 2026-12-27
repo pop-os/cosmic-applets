@@ -627,7 +627,9 @@ fn network_events_task() -> Task<Message> {
 fn snapshot_to_applet(snapshot: NetworkSnapshot) -> AppletSnapshot {
     let summary = snapshot.applet_summary();
     let mut known_vpns = IndexMap::new();
-    for vpn in summary.saved_vpns.values() {
+    let mut saved_vpns: Vec<_> = summary.saved_vpns.values().collect();
+    saved_vpns.sort_by_key(|vpn| vpn.id.to_lowercase());
+    for vpn in saved_vpns {
         let uuid: Uuid = Arc::from(vpn.uuid.as_str());
         let entry = match vpn.kind {
             Some(nmrs::VpnKind::WireGuard) => ConnectionSettings::Wireguard { id: vpn.id.clone() },
