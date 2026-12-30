@@ -17,10 +17,26 @@ use zbus::{
 const NAME: WellKnownName =
     WellKnownName::from_static_str_unchecked("org.kde.StatusNotifierWatcher");
 const OBJECT_PATH: &str = "/StatusNotifierWatcher";
+const MAX_ITEMS: usize = 64;
+const MAX_ITEMS_PER_SENDER: usize = 8;
 
 #[derive(Default)]
 struct StatusNotifierWatcher {
     items: Vec<(UniqueName<'static>, String)>,
+}
+
+impl StatusNotifierWatcher {
+    fn has_room(&self, sender: &UniqueName<'_>) -> bool {
+        let from_sender = self.items.iter().filter(|(a, _)| a == sender).count();
+        if self.items.len() < MAX_ITEMS && from_sender < MAX_ITEMS_PER_SENDER {
+            return true;
+        }
+        tracing::warn!(
+            "Too many status notifier items: ignoring one from {sender} ({from_sender} from it, {} in all)",
+            self.items.len()
+        );
+        false
+    }
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
@@ -39,7 +55,7 @@ impl StatusNotifierWatcher {
         };
 
         // Ignore duplicate
-        if !self.items.iter().any(|(a, b)| (a, b) == (sender, &service)) {
+        if !self.items.iter().any(|(a, b)| (a, b) == (sender, &service)) && self.has_room(sender) {
             Self::status_notifier_item_registered(&ctxt, &service)
                 .await
                 .unwrap();
@@ -122,7 +138,7 @@ pub async fn create_service(connection: &zbus::Connection) -> zbus::Result<()> {
                 && args.new_owner.is_none()
             {
                 let mut interface = interface.get_mut().await;
-                if let Some(idx) = interface
+                while let Some(idx) = interface
                     .items
                     .iter()
                     .position(|(unique_name, _)| unique_name == name)
