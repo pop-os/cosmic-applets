@@ -1,11 +1,11 @@
 // Copyright 2023 System76 <info@system76.com>
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::bluetooth::{BluerDeviceStatus, BluerRequest, BluerState, set_discovery, set_tick};
 use cosmic::{
     app,
     applet::token::subscription::{TokenRequest, TokenUpdate, activation_token_subscription},
     cctk::sctk::reexports::calloop,
+    iced::{stream, task},
     surface,
     widget::toggler,
 };
@@ -23,14 +23,19 @@ use cosmic::{
     theme,
     widget::{button, divider, icon, indeterminate_circular, scrollable, text},
 };
-use futures::FutureExt;
-use std::{collections::HashMap, time::Duration};
-use tokio::sync::mpsc::Sender;
-
-use crate::{
-    bluetooth::{BluerDevice, BluerEvent, bluetooth_subscription},
-    config, fl,
+use cosmic_bluez_zbus::agent1;
+use cosmic_settings_bluetooth_subscription::{
+    Active, Adapter, Device, Event, agent, change_adapter_status, connect_device,
+    disconnect_device, is_paired, start_discovery, stop_discovery, subscription,
 };
+use futures::{
+    SinkExt, Stream, StreamExt,
+    channel::{mpsc, oneshot},
+};
+use std::{collections::HashMap, pin::pin, sync::Arc};
+use zbus::OwnedObjectPath;
+
+use crate::{config, fl};
 
 #[inline]
 pub fn run() -> cosmic::iced::Result {
@@ -40,25 +45,179 @@ pub fn run() -> cosmic::iced::Result {
 #[derive(Default)]
 struct CosmicBluetoothApplet {
     core: cosmic::app::Core,
-    icon_name: String,
     popup: Option<window::Id>,
-    bluer_state: BluerState,
-    bluer_sender: Option<Sender<BluerRequest>>,
+    connection: Option<zbus::Connection>,
+    adapters: HashMap<OwnedObjectPath, Adapter>,
+    devices: HashMap<OwnedObjectPath, Device>,
+    connecting: HashMap<OwnedObjectPath, task::Handle>,
     // UI state
     show_visible_devices: bool,
-    request_confirmation: Option<(BluerDevice, String, Sender<bool>)>,
+    request_confirmation: Option<(OwnedObjectPath, u32, oneshot::Sender<bool>)>,
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
 }
 
 impl CosmicBluetoothApplet {
-    #[inline]
-    fn update_icon(&mut self) {
-        self.icon_name = if self.bluer_state.bluetooth_enabled {
-            "cosmic-applet-bluetooth-active-symbolic"
-        } else {
-            "cosmic-applet-bluetooth-disabled-symbolic"
+    fn bluetooth_enabled(&self) -> bool {
+        self.adapters
+            .values()
+            .any(|adapter| matches!(adapter.enabled, Active::Enabled | Active::Enabling))
+    }
+
+    fn discovery(&self, start: bool) -> app::Task<Message> {
+        let Some(connection) = self.connection.as_ref() else {
+            return Task::none();
+        };
+
+        Task::batch(
+            self.adapters
+                .iter()
+                .filter(|(_, adapter)| adapter.enabled == Active::Enabled)
+                .map(|(path, _)| {
+                    let (connection, path) = (connection.clone(), path.clone());
+                    cosmic::task::future(async move {
+                        Message::Bluetooth(if start {
+                            start_discovery(connection, path).await
+                        } else {
+                            stop_discovery(connection, path).await
+                        })
+                    })
+                }),
+        )
+    }
+
+    fn powered(&self, adapter: &OwnedObjectPath) -> app::Task<Message> {
+        let Some(connection) = self.connection.as_ref() else {
+            return Task::none();
+        };
+
+        let reconnect = self
+            .devices
+            .iter()
+            .filter(|(_, device)| {
+                device.adapter == *adapter && device.paired && !device.is_connected()
+            })
+            .map(|(path, _)| {
+                let (connection, path) = (connection.clone(), path.clone());
+                cosmic::task::future(async move {
+                    Message::Bluetooth(connect_device(connection, path).await)
+                })
+            });
+
+        let discovery = self.popup.is_some().then(|| {
+            let (connection, adapter) = (connection.clone(), adapter.clone());
+            cosmic::task::future(async move {
+                Message::Bluetooth(start_discovery(connection, adapter).await)
+            })
+        });
+
+        Task::batch(reconnect.chain(discovery))
+    }
+
+    fn bluetooth(&mut self, event: Event) -> app::Task<Message> {
+        match event {
+            Event::SetAdapters(adapters) => {
+                self.adapters = adapters;
+                if self.popup.is_some() {
+                    return self.discovery(true);
+                }
+            }
+            Event::AddedAdapter(path, adapter) => {
+                let enabled = adapter.enabled == Active::Enabled;
+                self.adapters.insert(path.clone(), adapter);
+                if enabled {
+                    return self.powered(&path);
+                }
+            }
+            Event::RemovedAdapter(path) => {
+                self.adapters.remove(&path);
+            }
+            Event::UpdatedAdapter(path, updates) => {
+                let Some(adapter) = self.adapters.get_mut(&path) else {
+                    return Task::none();
+                };
+                let enabled = adapter.enabled == Active::Enabled;
+                adapter.update(updates);
+                if !enabled && adapter.enabled == Active::Enabled {
+                    return self.powered(&path);
+                }
+            }
+            Event::SetDevices(devices) => {
+                self.devices = devices;
+            }
+            Event::AddedDevice(path, device) => {
+                self.devices.insert(path, device);
+            }
+            Event::RemovedDevice(path) => {
+                self.devices.remove(&path);
+                self.connecting.remove(&path);
+            }
+            Event::UpdatedDevice(path, updates) => {
+                if let Some(device) = self.devices.get_mut(&path) {
+                    device.update(updates);
+                }
+            }
+            Event::DeviceFailed(path) => {
+                self.connecting.remove(&path);
+                if let Some(device) = self.devices.get_mut(&path) {
+                    device.enabled = match device.enabled {
+                        Active::Enabling => Active::Disabled,
+                        Active::Disabling => Active::Enabled,
+                        enabled => enabled,
+                    };
+                }
+            }
+            Event::Agent(message) => return self.agent(message),
+            _ => {}
         }
-        .to_string();
+
+        Task::none()
+    }
+
+    fn agent(&mut self, message: Arc<agent1::Message>) -> app::Task<Message> {
+        let Some(message) = Arc::into_inner(message) else {
+            return Task::none();
+        };
+
+        match message {
+            agent1::Message::RequestConfirmation {
+                device,
+                passkey,
+                response,
+            } => {
+                if let Some((_, _, previous)) = self
+                    .request_confirmation
+                    .replace((device, passkey, response))
+                {
+                    _ = previous.send(false);
+                }
+            }
+            agent1::Message::AuthorizeService {
+                device, response, ..
+            } => {
+                let Some(connection) = self.connection.clone() else {
+                    return Task::none();
+                };
+                return cosmic::task::future(async move {
+                    _ = response.send(is_paired(connection, device).await);
+                    Message::Ignore
+                });
+            }
+            agent1::Message::RequestAuthorization { response, .. } => {
+                _ = response.send(false);
+            }
+            agent1::Message::RequestPasskey { response, .. } => {
+                _ = response.send(None);
+            }
+            agent1::Message::RequestPinCode { response, .. } => {
+                _ = response.send(None);
+            }
+            agent1::Message::Cancel => {
+                self.request_confirmation = None;
+            }
+            _ => {}
+        }
+
+        Task::none()
     }
 }
 
@@ -68,8 +227,11 @@ enum Message {
     CloseRequested(window::Id),
     ToggleVisibleDevices(bool),
     Ignore,
-    BluetoothEvent(BluerEvent),
-    Request(BluerRequest),
+    Connection(zbus::Connection),
+    Bluetooth(Event),
+    Connect(OwnedObjectPath),
+    Disconnect(OwnedObjectPath),
+    CancelConnect(OwnedObjectPath),
     Cancel,
     Confirm,
     Token(TokenUpdate),
@@ -88,7 +250,6 @@ impl cosmic::Application for CosmicBluetoothApplet {
         (
             Self {
                 core,
-                icon_name: "bluetooth-symbolic".to_string(),
                 token_tx: None,
                 ..Default::default()
             },
@@ -108,18 +269,8 @@ impl cosmic::Application for CosmicBluetoothApplet {
         match message {
             Message::TogglePopup => {
                 if let Some(p) = self.popup.take() {
-                    set_discovery(false);
-
-                    return Task::batch([
-                        destroy_popup(p),
-                        cosmic::task::future(
-                            set_tick(Duration::from_secs(10))
-                                .map(|()| cosmic::Action::App(Message::Ignore)),
-                        ),
-                    ]);
+                    return Task::batch([destroy_popup(p), self.discovery(false)]);
                 } else {
-                    set_discovery(true);
-
                     let get_popup_task =
                         cosmic::surface::surface_task(cosmic::surface::action::app_popup(
                             |_| Default::default(),
@@ -137,124 +288,63 @@ impl cosmic::Application for CosmicBluetoothApplet {
                             None,
                         ));
 
-                    return Task::batch([
-                        get_popup_task,
-                        cosmic::task::future(set_tick(Duration::from_secs(3)))
-                            .map(|()| cosmic::Action::App(Message::Ignore)),
-                    ]);
+                    return Task::batch([get_popup_task, self.discovery(true)]);
                 }
             }
             Message::Ignore => {}
             Message::ToggleVisibleDevices(enabled) => {
                 self.show_visible_devices = enabled;
             }
-            Message::BluetoothEvent(e) => match e {
-                BluerEvent::RequestResponse {
-                    req: _,
-                    state,
-                    err_msg,
-                } => {
-                    if let Some(err_msg) = err_msg {
-                        eprintln!("bluetooth request error: {err_msg}");
-                    }
-
-                    self.bluer_state = state;
-                }
-                BluerEvent::Init { sender, state } => {
-                    self.bluer_sender.replace(sender);
-                    self.bluer_state = state;
-                }
-                BluerEvent::DevicesChanged { state } => {
-                    self.bluer_state = state;
-                }
-                BluerEvent::Finished => {
-                    // TODO should this exit with an error causing a restart?
-                    eprintln!("bluetooth subscription finished. exiting...");
-                    std::process::exit(0);
-                }
-                // TODO handle agent events
-                BluerEvent::AgentEvent(event) => match event {
-                    crate::bluetooth::BluerAgentEvent::DisplayPinCode(_d, _code) => {}
-                    crate::bluetooth::BluerAgentEvent::DisplayPasskey(_d, _code) => {}
-                    crate::bluetooth::BluerAgentEvent::RequestPinCode(_d) => {
-                        // TODO anything to be done here?
-                    }
-                    crate::bluetooth::BluerAgentEvent::RequestPasskey(_d) => {
-                        // TODO anything to be done here?
-                    }
-                    crate::bluetooth::BluerAgentEvent::RequestConfirmation(d, code, tx) => {
-                        self.request_confirmation.replace((d, code, tx));
-                    }
-                    crate::bluetooth::BluerAgentEvent::RequestDeviceAuthorization(_d, _tx) => {
-                        // TODO anything to be done here?
-                    }
-                },
-            },
-            Message::Request(r) => {
-                match &r {
-                    BluerRequest::SetBluetoothEnabled(enabled) => {
-                        self.bluer_state.bluetooth_enabled = *enabled;
-                    }
-                    BluerRequest::ConnectDevice(add) => {
-                        if let Some(d) = self
-                            .bluer_state
-                            .devices
-                            .iter_mut()
-                            .find(|d| d.address == *add)
-                        {
-                            d.status = BluerDeviceStatus::Connecting;
-                        }
-                    }
-                    BluerRequest::DisconnectDevice(add) => {
-                        if let Some(d) = self
-                            .bluer_state
-                            .devices
-                            .iter_mut()
-                            .find(|d| d.address == *add)
-                        {
-                            d.status = BluerDeviceStatus::Disconnecting;
-                        }
-                    }
-                    BluerRequest::PairDevice(add) => {
-                        if let Some(d) = self
-                            .bluer_state
-                            .devices
-                            .iter_mut()
-                            .find(|d| d.address == *add)
-                        {
-                            d.status = BluerDeviceStatus::Pairing;
-                        }
-                    }
-                    _ => {} // TODO
-                }
-                if let Some(tx) = self.bluer_sender.clone() {
-                    tokio::spawn(async move {
-                        let _ = tx.send(r).await;
-                    });
+            Message::Connection(connection) => {
+                self.connection = Some(connection);
+            }
+            Message::Bluetooth(event) => return self.bluetooth(event),
+            Message::Connect(path) => {
+                let (Some(connection), Some(device)) =
+                    (self.connection.clone(), self.devices.get_mut(&path))
+                else {
+                    return Task::none();
+                };
+                device.enabled = Active::Enabling;
+                let (task, handle) = cosmic::task::future({
+                    let path = path.clone();
+                    async move { Message::Bluetooth(connect_device(connection, path).await) }
+                })
+                .abortable();
+                self.connecting.insert(path, handle.abort_on_drop());
+                return task;
+            }
+            Message::Disconnect(path) => {
+                let (Some(connection), Some(device)) =
+                    (self.connection.clone(), self.devices.get_mut(&path))
+                else {
+                    return Task::none();
+                };
+                device.enabled = Active::Disabling;
+                return cosmic::task::future(async move {
+                    Message::Bluetooth(disconnect_device(connection, path).await)
+                });
+            }
+            Message::CancelConnect(path) => {
+                self.connecting.remove(&path);
+                if let Some(device) = self.devices.get_mut(&path) {
+                    device.enabled = Active::Disabled;
                 }
             }
             Message::Cancel => {
-                if let Some((_, _, tx)) = self.request_confirmation.take() {
-                    tokio::spawn(async move {
-                        let _ = tx.send(false).await;
-                    });
+                if let Some((_, _, response)) = self.request_confirmation.take() {
+                    _ = response.send(false);
                 }
             }
             Message::Confirm => {
-                if let Some((_, _, tx)) = self.request_confirmation.take() {
-                    tokio::spawn(async move {
-                        let _ = tx.send(true).await;
-                    });
+                if let Some((_, _, response)) = self.request_confirmation.take() {
+                    _ = response.send(true);
                 }
             }
             Message::CloseRequested(id) => {
                 if Some(id) == self.popup.take() {
-                    set_discovery(false);
+                    return self.discovery(false);
                 }
-                return cosmic::task::future(
-                    set_tick(Duration::from_secs(10))
-                        .map(|()| cosmic::Action::App(Message::Ignore)),
-                );
             }
             Message::OpenSettings => {
                 let exec = "cosmic-settings bluetooth".to_string();
@@ -283,31 +373,44 @@ impl cosmic::Application for CosmicBluetoothApplet {
                 }
             },
             Message::ToggleBluetooth(enabled) => {
-                if self.bluer_state.bluetooth_enabled == enabled {
+                if self.bluetooth_enabled() == enabled {
                     return Task::none();
                 }
-                self.bluer_state.bluetooth_enabled = enabled;
-                if let Some(tx) = self.bluer_sender.clone() {
-                    tokio::spawn(async move {
-                        let _ = tx.send(BluerRequest::SetBluetoothEnabled(enabled)).await;
-                    });
-                }
+                let Some(connection) = self.connection.clone() else {
+                    return Task::none();
+                };
+                return Task::batch(self.adapters.iter_mut().map(|(path, adapter)| {
+                    adapter.enabled = if enabled {
+                        Active::Enabling
+                    } else {
+                        Active::Disabling
+                    };
+                    let (connection, path) = (connection.clone(), path.clone());
+                    cosmic::task::future(async move {
+                        Message::Bluetooth(change_adapter_status(connection, path, enabled).await)
+                    })
+                }));
             }
             Message::Surface(a) => {
                 return cosmic::task::message(cosmic::Action::Surface(a));
             }
         }
-        self.update_icon();
         Task::none()
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let icon_name = if self.bluetooth_enabled() {
+            "cosmic-applet-bluetooth-active-symbolic"
+        } else {
+            "cosmic-applet-bluetooth-disabled-symbolic"
+        };
+
         self.core
             .applet
             .autosize_window(
                 self.core
                     .applet
-                    .icon_button(&self.icon_name)
+                    .icon_button(icon_name)
                     .on_press(Message::TogglePopup),
             )
             .into()
@@ -318,16 +421,31 @@ impl cosmic::Application for CosmicBluetoothApplet {
             space_xxs, space_s, ..
         } = theme::active().cosmic().spacing;
 
+        let bluetooth_enabled = self.bluetooth_enabled();
+        let confirming = self.request_confirmation.as_ref().map(|(path, _, _)| path);
+
+        let mut known_devices: Vec<_> = self
+            .devices
+            .iter()
+            .filter(|(path, device)| {
+                Some(*path) != confirming && (device.paired || device.enabled != Active::Disabled)
+            })
+            .collect();
+        known_devices.sort_by_cached_key(|(_, device)| {
+            let status = match device.enabled {
+                Active::Enabled => 0,
+                Active::Enabling => 1,
+                Active::Disabling => 2,
+                Active::Disabled => 3,
+            };
+            (status, device.alias_or_addr().to_lowercase())
+        });
+
         let mut known_bluetooth = Vec::new();
-        // PERF: This should be pre-filtered in an update.
-        for dev in self.bluer_state.devices.iter().filter(|d| {
-            self.request_confirmation
-                .as_ref()
-                .is_none_or(|(dev, _, _)| d.address != dev.address)
-        }) {
+        for (path, dev) in known_devices {
             let mut row = row![
                 icon::from_name(dev.icon).size(16).symbolic(true),
-                text::body(dev.name.as_str())
+                text::body(dev.alias_or_addr())
                     .align_x(Alignment::Start)
                     .align_y(Alignment::Center)
                     .width(Length::Fill)
@@ -335,7 +453,7 @@ impl cosmic::Application for CosmicBluetoothApplet {
             .align_y(Alignment::Center)
             .spacing(12);
 
-            if let Some(battery) = dev.battery_percent {
+            if let Some(battery) = dev.battery.as_deref().and_then(|b| b.parse::<u8>().ok()) {
                 let icon = match battery {
                     b if (20..40).contains(&b) => "battery-low",
                     b if b < 20 => "battery-caution",
@@ -356,47 +474,34 @@ impl cosmic::Application for CosmicBluetoothApplet {
                 row = row.push(content);
             }
 
-            match &dev.status {
-                BluerDeviceStatus::Connected => {
+            match dev.enabled {
+                Active::Enabled => {
                     row = row.push(
                         text::body(fl!("connected"))
                             .align_x(Alignment::End)
                             .align_y(Alignment::Center),
                     );
                 }
-                BluerDeviceStatus::Paired => {}
-                BluerDeviceStatus::Connecting
-                | BluerDeviceStatus::Disconnecting
-                | BluerDeviceStatus::Pairing => {
+                Active::Enabling | Active::Disabling => {
                     row = row.push(indeterminate_circular().size(24.0));
                 }
-                BluerDeviceStatus::Disconnected => continue,
+                Active::Disabled => {}
             }
 
             known_bluetooth.push(
                 menu_button(row)
-                    .on_press(match dev.status {
-                        BluerDeviceStatus::Connected => {
-                            Message::Request(BluerRequest::DisconnectDevice(dev.address))
-                        }
-                        BluerDeviceStatus::Disconnected => {
-                            Message::Request(BluerRequest::PairDevice(dev.address))
-                        }
-                        BluerDeviceStatus::Paired => {
-                            Message::Request(BluerRequest::ConnectDevice(dev.address))
-                        }
-                        BluerDeviceStatus::Connecting => {
-                            Message::Request(BluerRequest::CancelConnect(dev.address))
-                        }
-                        BluerDeviceStatus::Disconnecting => Message::Ignore, // Start connecting?
-                        BluerDeviceStatus::Pairing => Message::Ignore,       // Cancel pairing?
+                    .on_press(match dev.enabled {
+                        Active::Enabled => Message::Disconnect(path.clone()),
+                        Active::Disabled => Message::Connect(path.clone()),
+                        Active::Enabling => Message::CancelConnect(path.clone()),
+                        Active::Disabling => Message::Ignore,
                     })
                     .into(),
             );
         }
 
         let mut content = column![column![padded_control(
-            toggler(self.bluer_state.bluetooth_enabled)
+            toggler(bluetooth_enabled)
                 .label(fl!("bluetooth"))
                 .on_toggle(Message::ToggleBluetooth)
                 .width(Length::Fill)
@@ -423,34 +528,38 @@ impl cosmic::Application for CosmicBluetoothApplet {
                 .center(Length::Fixed(24.0))
         ])
         .on_press(Message::ToggleVisibleDevices(!self.show_visible_devices));
-        if self.bluer_state.bluetooth_enabled {
+        if bluetooth_enabled {
             content = content
                 .push(padded_control(divider::horizontal::default()).padding([space_xxs, space_s]));
             content = content.push(available_connections_btn);
         }
-        let mut list_column: Vec<Element<'_, Message>> =
-            Vec::with_capacity(self.bluer_state.devices.len());
+        let mut list_column: Vec<Element<'_, Message>> = Vec::with_capacity(self.devices.len());
 
-        if let Some((device, pin, _)) = self.request_confirmation.as_ref() {
+        if let Some((path, passkey, _)) = self.request_confirmation.as_ref() {
+            let device = self.devices.get(path);
+            let name = device.map_or_else(|| path.to_string(), |d| d.alias_or_addr().to_owned());
             let row = column![
                 padded_control(row![
-                    icon::from_name(device.icon).size(16).symbolic(true),
-                    text::body(&device.name)
+                    icon::from_name(device.map_or("bluetooth-symbolic", |d| d.icon))
+                        .size(16)
+                        .symbolic(true),
+                    text::body(name.clone())
                         .align_x(Alignment::Start)
                         .align_y(Alignment::Center)
                         .width(Length::Fill)
                 ]),
                 padded_control(
-                    text::body(fl!(
-                        "confirm-pin",
-                        HashMap::from([("deviceName", device.name.clone())])
-                    ))
-                    .align_x(Alignment::Start)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill)
+                    text::body(fl!("confirm-pin", HashMap::from([("deviceName", name)])))
+                        .align_x(Alignment::Start)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill)
                 ),
-                padded_control(text::title3(pin).center().width(Length::Fixed(280.0)))
-                    .align_x(Alignment::Center),
+                padded_control(
+                    text::title3(format!("{passkey:06}"))
+                        .center()
+                        .width(Length::Fixed(280.0))
+                )
+                .align_x(Alignment::Center),
                 padded_control(
                     row![
                         button::custom(text::body(fl!("cancel")).center())
@@ -473,27 +582,30 @@ impl cosmic::Application for CosmicBluetoothApplet {
             list_column.push(row.into());
         }
         let mut visible_devices_count = 0;
-        if self.show_visible_devices && self.bluer_state.bluetooth_enabled {
+        if self.show_visible_devices && bluetooth_enabled {
+            let mut available_devices: Vec<_> = self
+                .devices
+                .iter()
+                .filter(|(path, device)| {
+                    Some(*path) != confirming
+                        && !device.paired
+                        && device.enabled == Active::Disabled
+                        && (device.has_alias() || device.is_known_device_type())
+                })
+                .collect();
+            available_devices
+                .sort_by_cached_key(|(_, device)| device.alias_or_addr().to_lowercase());
+
             let mut visible_devices = column![];
-            for dev in self.bluer_state.devices.iter().filter(|d| {
-                matches!(
-                    d.status,
-                    BluerDeviceStatus::Disconnected | BluerDeviceStatus::Pairing
-                ) && self
-                    .request_confirmation
-                    .as_ref()
-                    .is_none_or(|(dev, _, _)| d.address != dev.address)
-                    && (d.has_name() || d.is_known_device_type())
-            }) {
+            for (path, dev) in available_devices {
                 let row = row![
                     icon::from_name(dev.icon).size(16).symbolic(true),
-                    text::body(dev.name.clone()).align_x(Alignment::Start),
+                    text::body(dev.alias_or_addr()).align_x(Alignment::Start),
                 ]
                 .align_y(Alignment::Center)
                 .spacing(12);
                 visible_devices = visible_devices.push(
-                    menu_button(row.width(Length::Fill))
-                        .on_press(Message::Request(BluerRequest::PairDevice(dev.address))),
+                    menu_button(row.width(Length::Fill)).on_press(Message::Connect(path.clone())),
                 );
                 visible_devices_count += 1;
             }
@@ -523,7 +635,7 @@ impl cosmic::Application for CosmicBluetoothApplet {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             activation_token_subscription(0).map(Message::Token),
-            bluetooth_subscription(0).map(Message::BluetoothEvent),
+            Subscription::run(bluetooth_subscription),
         ])
     }
 
@@ -534,4 +646,35 @@ impl cosmic::Application for CosmicBluetoothApplet {
     fn on_close_requested(&self, id: window::Id) -> Option<Message> {
         Some(Message::CloseRequested(id))
     }
+}
+
+fn bluetooth_subscription() -> impl Stream<Item = Message> {
+    stream::channel(1, async |mut output: mpsc::Sender<Message>| {
+        let connection = match zbus::Connection::system().await {
+            Ok(connection) => connection,
+            Err(why) => {
+                tracing::error!("Failed to connect to the system bus: {why}");
+                return;
+            }
+        };
+
+        _ = output.send(Message::Connection(connection.clone())).await;
+
+        let (tx, mut rx) = mpsc::channel(1);
+
+        let watchers = pin!(futures::future::join(
+            subscription::watch(connection.clone(), tx.clone()),
+            agent::watch(connection, tx),
+        ));
+
+        let forwarder = pin!(async move {
+            while let Some(event) = rx.next().await {
+                if output.send(Message::Bluetooth(event)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        futures::future::select(watchers, forwarder).await;
+    })
 }

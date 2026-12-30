@@ -27,6 +27,6 @@ jobs:
           components: clippy
           rustflags: ""
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libdbus-1-dev libpulse-dev libpipewire-0.3-dev libinput-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libpulse-dev libpipewire-0.3-dev libinput-dev
       - name: Clippy
         run: cargo clippy --all --all-targets --all-features
