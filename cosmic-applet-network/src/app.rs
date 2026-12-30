@@ -72,6 +72,8 @@ impl From<NewConnectionState> for AccessPoint {
 
 pub static SECURE_INPUT_WIFI: LazyLock<Id> = LazyLock::new(Id::unique);
 
+static NETWORK_MANAGER: tokio::sync::OnceCell<NmrsManager> = tokio::sync::OnceCell::const_new();
+
 const MAX_LIST_HEIGHT: f32 = 300.0;
 
 type Uuid = Arc<str>;
@@ -336,6 +338,7 @@ struct CosmicNetworkApplet {
 
     /// When defined, displays connections for the specific device.
     active_device: Option<Arc<DeviceInfo>>,
+    refresh_scheduled: bool,
 }
 
 fn wifi_icon(strength: u8) -> &'static str {
@@ -588,7 +591,7 @@ fn connect_access_point_task(
 
 fn snapshot_task() -> Task<Message> {
     cosmic::task::future(async move {
-        let nm = match NmrsManager::new().await {
+        let nm = match NETWORK_MANAGER.get_or_try_init(NmrsManager::new).await {
             Ok(nm) => nm,
             Err(e) => return Message::Error(format!("nmrs init: {e}")),
         };
@@ -602,7 +605,7 @@ fn snapshot_task() -> Task<Message> {
 
 fn network_events_task() -> Task<Message> {
     cosmic::Task::stream(async_fn_stream::fn_stream(|emitter| async move {
-        let nm = match NmrsManager::new().await {
+        let nm = match NETWORK_MANAGER.get_or_try_init(NmrsManager::new).await {
             Ok(nm) => nm,
             Err(e) => {
                 let _ = emitter
@@ -1491,7 +1494,14 @@ impl cosmic::Application for CosmicNetworkApplet {
                         self.secret_agent_reregister_tx = None;
                     }
                 }
-                return snapshot_task().map(cosmic::Action::App);
+                if !self.refresh_scheduled {
+                    self.refresh_scheduled = true;
+                    return cosmic::task::future(async {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        Message::Refresh
+                    })
+                    .map(cosmic::Action::App);
+                }
             }
             Message::PasswordUpdate(entered_pw) => {
                 if let Some(NewConnectionState::EnterPassword { password, .. }) =
@@ -1592,6 +1602,7 @@ impl cosmic::Application for CosmicNetworkApplet {
                 }
             },
             Message::Refresh => {
+                self.refresh_scheduled = false;
                 return snapshot_task().map(cosmic::Action::App);
             }
             Message::ToggleVPNPasswordVisibility => {
