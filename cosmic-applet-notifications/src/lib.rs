@@ -213,6 +213,9 @@ impl cosmic::Application for Notifications {
                 notifications::Output::Ready(tx) => {
                     self.notifications_tx = Some(tx);
                 }
+                notifications::Output::Closed => {
+                    return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::Close));
+                }
             },
             Message::Config(config) => {
                 self.config = config;

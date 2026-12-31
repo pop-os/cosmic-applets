@@ -35,6 +35,7 @@ pub enum Input {
 pub enum Output {
     Ready(mpsc::Sender<Input>),
     Notification(Notification),
+    Closed,
 }
 
 pub fn notifications(proxy: NotificationsAppletProxy<'static>) -> Subscription<Output> {
@@ -71,7 +72,8 @@ pub fn notifications(proxy: NotificationsAppletProxy<'static>) -> Subscription<O
                             if fail_count > 5 {
                                 error!("Failed to receive notification events");
                                 // exit because the applet needs the notifications daemon in order to work properly
-                                std::process::exit(0);
+                                _ = output.send(Output::Closed).await;
+                                return;
                             } else {
                                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                             }
@@ -104,6 +106,7 @@ pub fn notifications(proxy: NotificationsAppletProxy<'static>) -> Subscription<O
                                         _ = output.send(Output::Notification(notification)).await;
                                     } else {
                                         tracing::error!("Signal stream closed, ending notifications subscription");
+                                        _ = output.send(Output::Closed).await;
                                         state = State::Finished;
                                     }
                                 }

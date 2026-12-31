@@ -161,7 +161,7 @@ impl cosmic::Application for Minimize {
                     self.tx = Some(tx);
                 }
                 WaylandUpdate::Finished => {
-                    std::process::exit(1);
+                    return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::Close));
                 }
                 WaylandUpdate::Toplevel(t) => match t {
                     ToplevelUpdate::Add(toplevel_info) | ToplevelUpdate::Update(toplevel_info) => {
