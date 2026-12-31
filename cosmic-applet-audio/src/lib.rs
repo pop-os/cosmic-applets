@@ -3,7 +3,6 @@
 
 mod localize;
 mod model;
-mod mouse_area;
 
 use crate::iced::ContentFit;
 use crate::localize::localize;
@@ -19,17 +18,12 @@ use cosmic::{
     cctk::sctk::reexports::calloop,
     cosmic_config::CosmicConfigEntry,
     cosmic_theme::Spacing,
-    iced::{
-        self, Alignment, Length, Rectangle, Subscription,
-        futures::StreamExt,
-        widget::{self, column, row, slider},
-        window,
-    },
+    iced::{self, Alignment, Length, Rectangle, Subscription, futures::StreamExt, window},
     surface, theme,
     widget::{
-        Row, button, container, divider, icon,
+        self, button, column, container, divider, icon,
         rectangle_tracker::{RectangleTracker, RectangleUpdate, rectangle_tracker_subscription},
-        space, text, toggler,
+        row, text,
     },
 };
 use cosmic_settings_audio_client::{self as audio_client, CosmicAudioProxy};
@@ -76,8 +70,9 @@ pub struct Audio {
     max_sink_volume: u32,
     /// Max slider volume for the source device, as determined by the amplification property.
     max_source_volume: u32,
-    /// Throttles volume events when using the scroll wheel on the applet.
-    scroll_volume_time: Instant,
+    /// Accumulates scroll events
+    scroll_accumulator: f32,
+    last_scroll_time: Instant,
     /// Breakpoints for the sink volume slider.
     sink_breakpoints: &'static [u32],
     /// Breakpoitns for the source volume slider.
@@ -89,7 +84,7 @@ pub struct Audio {
     /// Used to request an activation token for opening cosmic-settings.
     token_tx: Option<calloop::channel::Sender<TokenRequest>>,
     rectangle_tracker: Option<RectangleTracker<u32>>,
-    rectangle: Option<iced::Rectangle>,
+    rectangle: Option<Rectangle>,
 }
 
 impl Audio {
@@ -149,7 +144,7 @@ pub enum Message {
     SetDefaultSink(usize),
     SetDefaultSource(usize),
     SetSinkVolume(u32),
-    SinkVolumeScroll(bool),
+    SinkVolumeScroll(f32),
     SetSourceVolume(u32),
     Subscription(audio_client::Event),
     Surface(surface::Action<Message>),
@@ -288,7 +283,8 @@ impl cosmic::Application for Audio {
                 sink_breakpoints,
                 max_source_volume,
                 source_breakpoints,
-                scroll_volume_time: Instant::now(),
+                scroll_accumulator: 0.0,
+                last_scroll_time: Instant::now(),
                 model: model::Model::default(),
                 applied_sink_volume: Arc::default(),
                 applied_source_volume: Arc::default(),
@@ -455,20 +451,32 @@ impl cosmic::Application for Audio {
                 }
             }
 
-            Message::SinkVolumeScroll(raise) => {
+            Message::SinkVolumeScroll(steps) => {
                 let now = Instant::now();
-                if now.duration_since(self.scroll_volume_time).as_millis() < 192 {
+                // reset accumulator after a pause or direction change
+                if now.duration_since(self.last_scroll_time) > Duration::from_millis(500)
+                    || steps * self.scroll_accumulator < 0.0
+                {
+                    self.scroll_accumulator = 0.0;
+                }
+                self.last_scroll_time = now;
+                self.scroll_accumulator += steps;
+
+                let whole = self.scroll_accumulator.trunc();
+                if whole == 0.0 {
                     return app::Task::none();
                 }
-                self.scroll_volume_time = now;
 
                 if let Some(mut client) = self.audio_client.take() {
+                    self.scroll_accumulator -= whole;
                     return cosmic::Task::future(async move {
-                        _ = if raise {
-                            client.conn.sink_volume_raise().await
-                        } else {
-                            client.conn.sink_volume_lower().await
-                        };
+                        for _ in 0..whole.abs() as u32 {
+                            _ = if whole > 0.0 {
+                                client.conn.sink_volume_raise().await
+                            } else {
+                                client.conn.sink_volume_lower().await
+                            };
+                        }
                         Message::ReattachClient(Arc::new(client)).into()
                     });
                 }
@@ -663,26 +671,19 @@ impl cosmic::Application for Audio {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        const PIXELS_PER_LINE: f32 = 60.0;
         let btn = self
             .core
             .applet
             .icon_button(self.output_icon_name())
-            .on_press(Message::TogglePopup);
-
-        let btn = crate::mouse_area::MouseArea::new(btn).on_mouse_wheel(|delta| {
-            let y = match delta {
-                iced::mouse::ScrollDelta::Lines { y, .. }
-                | iced::mouse::ScrollDelta::Pixels { y, .. } => y,
-            };
-
-            if y > 0.0 {
-                Message::SinkVolumeScroll(true)
-            } else if y < 0.0 {
-                Message::SinkVolumeScroll(false)
-            } else {
-                Message::Ignore
-            }
-        });
+            .on_press(Message::TogglePopup)
+            .apply(widget::mouse_area)
+            .on_scroll(|delta| {
+                Message::SinkVolumeScroll(match delta {
+                    iced::mouse::ScrollDelta::Lines { y, .. } => y,
+                    iced::mouse::ScrollDelta::Pixels { y, .. } => y / PIXELS_PER_LINE,
+                })
+            });
 
         let mut has_playback_buttons = false;
         let playback_buttons = (!self.core.applet.suggested_bounds.as_ref().is_some_and(|c| {
@@ -756,7 +757,7 @@ impl cosmic::Application for Audio {
             .map(|pos| self.model.sources.sorted_display[pos].as_ref());
 
         let mut audio_content = {
-            let output_slider = slider(
+            let output_slider = widget::slider(
                 0..=self.max_sink_volume,
                 self.model.active_sink.volume,
                 Message::SetSinkVolume,
@@ -764,7 +765,7 @@ impl cosmic::Application for Audio {
             .width(Length::FillPortion(5))
             .breakpoints(self.sink_breakpoints);
 
-            let input_slider = slider(
+            let input_slider = widget::slider(
                 0..=self.max_source_volume,
                 self.model.active_source.volume,
                 Message::SetSourceVolume,
@@ -789,7 +790,7 @@ impl cosmic::Application for Audio {
                             .width(Length::FillPortion(1))
                             .align_x(Alignment::End)
                     ]
-                    .spacing(12)
+                    .spacing(space_xxs)
                     .align_y(Alignment::Center)
                 ),
                 padded_control(
@@ -808,7 +809,7 @@ impl cosmic::Application for Audio {
                             .width(Length::FillPortion(1))
                             .align_x(Alignment::End)
                     ]
-                    .spacing(12)
+                    .spacing(space_xxs)
                     .align_y(Alignment::Center)
                 ),
                 padded_control(divider::horizontal::default()).padding([space_xxs, space_s]),
@@ -885,7 +886,7 @@ impl cosmic::Application for Audio {
             );
 
             let mut control_elements = Vec::with_capacity(4);
-            control_elements.push(space::horizontal().width(Length::Fill).into());
+            control_elements.push(widget::space::horizontal().into());
             if let Some(go_prev) = self.go_previous(32) {
                 control_elements.push(go_prev);
             }
@@ -907,7 +908,7 @@ impl cosmic::Application for Audio {
             }
             let control_cnt = control_elements.len() as u16;
             elements.push(
-                Row::with_children(control_elements)
+                row::with_children(control_elements)
                     .align_y(Alignment::Center)
                     .width(Length::FillPortion(control_cnt.saturating_add(1)))
                     .spacing(8)
@@ -918,7 +919,7 @@ impl cosmic::Application for Audio {
                 .push(padded_control(divider::horizontal::default()).padding([space_xxs, space_s]));
             audio_content = audio_content.push(
                 menu_button(
-                    Row::with_children(elements)
+                    row::with_children(elements)
                         .align_y(Alignment::Center)
                         .spacing(8),
                 )
@@ -930,7 +931,7 @@ impl cosmic::Application for Audio {
             audio_content,
             padded_control(divider::horizontal::default()).padding([space_xxs, space_s]),
             padded_control(
-                toggler(self.config.show_media_controls_in_top_panel)
+                widget::toggler(self.config.show_media_controls_in_top_panel)
                     .on_toggle(Message::ToggleMediaControlsInTopPanel)
                     .label(fl!("show-media-controls"))
                     .text_size(14)
