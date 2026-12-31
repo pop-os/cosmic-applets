@@ -169,7 +169,7 @@ impl cosmic::Application for Power {
             },
             Message::Zbus(result) => {
                 if let Err(e) = result {
-                    eprintln!("cosmic-applet-power ERROR: '{e}'");
+                    tracing::error!("cosmic-applet-power ERROR: '{e}'");
                 }
             }
             Message::Closed(id) => {

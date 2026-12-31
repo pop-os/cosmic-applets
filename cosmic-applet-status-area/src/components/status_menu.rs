@@ -59,7 +59,7 @@ impl State {
                     Ok(layout) => {
                         self.layout = Some(layout);
                     }
-                    Err(err) => eprintln!("Error getting layout from icon: {err}"),
+                    Err(err) => tracing::error!("Error getting layout from icon: {err}"),
                 }
                 iced::Task::none()
             }

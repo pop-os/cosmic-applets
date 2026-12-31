@@ -4,7 +4,10 @@
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> cosmic::iced::Result {
-    tracing_subscriber::fmt().with_env_filter("warn").init();
+    tracing_subscriber::fmt()
+        .with_env_filter("warn")
+        .log_internal_errors(false)
+        .init();
     let _ = tracing_log::LogTracer::init();
 
     let Some(applet) = std::env::args().next() else {
