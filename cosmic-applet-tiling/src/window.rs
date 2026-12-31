@@ -139,6 +139,7 @@ impl cosmic::Application for Window {
                 }
                 WorkspacesUpdate::Errored => {
                     error!("Workspaces subscription failed...");
+                    std::process::exit(1);
                 }
             },
             Message::TogglePopup => {

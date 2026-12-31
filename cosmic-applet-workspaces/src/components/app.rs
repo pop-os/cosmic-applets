@@ -134,7 +134,8 @@ impl cosmic::Application for IcedWorkspacesApplet {
                     self.workspace_tx.replace(tx);
                 }
                 WorkspacesUpdate::Errored => {
-                    // TODO
+                    tracing::error!("Workspaces subscription failed...");
+                    std::process::exit(1);
                 }
             },
             Message::WorkspacePressed(id) => {

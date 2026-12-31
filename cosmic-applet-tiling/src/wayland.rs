@@ -58,90 +58,8 @@ pub fn spawn_workspaces(tx: mpsc::Sender<TilingState>) -> SyncSender<AppRequest>
 
     if let Ok(conn) = conn {
         std::thread::spawn(move || {
-            let configured_output = std::env::var("COSMIC_PANEL_OUTPUT")
-                .ok()
-                .unwrap_or_default();
-            let mut event_loop = calloop::EventLoop::<State>::try_new().unwrap();
-            let loop_handle = event_loop.handle();
-            let (globals, event_queue) = registry_queue_init(&conn).unwrap();
-            let qhandle = event_queue.handle();
-
-            WaylandSource::new(conn, event_queue)
-                .insert(loop_handle)
-                .unwrap();
-
-            let registry_state = RegistryState::new(&globals);
-            let mut state = State {
-                // Must be before `WorkspaceState`
-                output_state: OutputState::new(&globals, &qhandle),
-                configured_output,
-                workspace_state: WorkspaceState::new(&registry_state, &qhandle),
-                toplevel_info_state: ToplevelInfoState::new(&registry_state, &qhandle),
-                workspaces_with_previous_toplevel: FxHashSet::default(),
-                registry_state,
-                expected_output: None,
-                tx,
-                running: true,
-                have_workspaces: false,
-            };
-            let loop_handle = event_loop.handle();
-            loop_handle
-                .insert_source(workspaces_rx, |e, (), state| match e {
-                    Event::Msg(AppRequest::TilingState(autotile)) => {
-                        if let Some(w) = state.workspace_state.workspace_groups().find_map(|g| {
-                            if let Some(o) = state.expected_output.as_ref()
-                                && !g.outputs.contains(o)
-                            {
-                                return None;
-                            }
-                            g.workspaces
-                                .iter()
-                                .filter_map(|handle| state.workspace_state.workspace_info(handle))
-                                .find(|w| w.state.contains(ext_workspace_handle_v1::State::Active))
-                        }) && let Some(cosmic_handle) = &w.cosmic_handle
-                        {
-                            cosmic_handle.set_tiling_state(autotile);
-                            if let Ok(workspace_manager) =
-                                state.workspace_state.workspace_manager().get()
-                            {
-                                workspace_manager.commit();
-                            }
-                        }
-                    }
-                    Event::Msg(AppRequest::DefaultBehavior(tiling)) => {
-                        for w in state
-                            .workspace_state
-                            .workspace_groups()
-                            .flat_map(|g| g.workspaces.iter())
-                            .filter_map(|handle| state.workspace_state.workspace_info(handle))
-                            .filter(|w| {
-                                !state.workspaces_with_previous_toplevel.contains(&w.handle)
-                            })
-                        {
-                            if let Some(cosmic_handle) = &w.cosmic_handle {
-                                cosmic_handle.set_tiling_state(tiling);
-                            }
-                        }
-                        if let Ok(workspace_manager) =
-                            state.workspace_state.workspace_manager().get()
-                        {
-                            workspace_manager.commit();
-                        }
-                    }
-                    Event::Closed => {
-                        if let Ok(workspace_manager) =
-                            state.workspace_state.workspace_manager().get()
-                        {
-                            for g in state.workspace_state.workspace_groups() {
-                                g.handle.destroy();
-                            }
-                            workspace_manager.stop();
-                        }
-                    }
-                })
-                .unwrap();
-            while state.running {
-                event_loop.dispatch(None, &mut state).unwrap();
+            if let Err(err) = wayland_handler(conn, tx, workspaces_rx) {
+                error!("Wayland handler failed: {err}");
             }
         });
     } else {
@@ -150,6 +68,91 @@ pub fn spawn_workspaces(tx: mpsc::Sender<TilingState>) -> SyncSender<AppRequest>
     }
 
     workspaces_tx
+}
+
+fn wayland_handler(
+    conn: Connection,
+    tx: mpsc::Sender<TilingState>,
+    workspaces_rx: Channel<AppRequest>,
+) -> anyhow::Result<()> {
+    let configured_output = std::env::var("COSMIC_PANEL_OUTPUT")
+        .ok()
+        .unwrap_or_default();
+    let mut event_loop = calloop::EventLoop::<State>::try_new()?;
+    let loop_handle = event_loop.handle();
+    let (globals, event_queue) = registry_queue_init(&conn)?;
+    let qhandle = event_queue.handle();
+
+    WaylandSource::new(conn, event_queue)
+        .insert(loop_handle)
+        .map_err(|err| err.error)?;
+
+    let registry_state = RegistryState::new(&globals);
+    let mut state = State {
+        // Must be before `WorkspaceState`
+        output_state: OutputState::new(&globals, &qhandle),
+        configured_output,
+        workspace_state: WorkspaceState::new(&registry_state, &qhandle),
+        toplevel_info_state: ToplevelInfoState::new(&registry_state, &qhandle),
+        workspaces_with_previous_toplevel: FxHashSet::default(),
+        registry_state,
+        expected_output: None,
+        tx,
+        running: true,
+        have_workspaces: false,
+    };
+    let loop_handle = event_loop.handle();
+    loop_handle
+        .insert_source(workspaces_rx, |e, (), state| match e {
+            Event::Msg(AppRequest::TilingState(autotile)) => {
+                if let Some(w) = state.workspace_state.workspace_groups().find_map(|g| {
+                    if let Some(o) = state.expected_output.as_ref()
+                        && !g.outputs.contains(o)
+                    {
+                        return None;
+                    }
+                    g.workspaces
+                        .iter()
+                        .filter_map(|handle| state.workspace_state.workspace_info(handle))
+                        .find(|w| w.state.contains(ext_workspace_handle_v1::State::Active))
+                }) && let Some(cosmic_handle) = &w.cosmic_handle
+                {
+                    cosmic_handle.set_tiling_state(autotile);
+                    if let Ok(workspace_manager) = state.workspace_state.workspace_manager().get() {
+                        workspace_manager.commit();
+                    }
+                }
+            }
+            Event::Msg(AppRequest::DefaultBehavior(tiling)) => {
+                for w in state
+                    .workspace_state
+                    .workspace_groups()
+                    .flat_map(|g| g.workspaces.iter())
+                    .filter_map(|handle| state.workspace_state.workspace_info(handle))
+                    .filter(|w| !state.workspaces_with_previous_toplevel.contains(&w.handle))
+                {
+                    if let Some(cosmic_handle) = &w.cosmic_handle {
+                        cosmic_handle.set_tiling_state(tiling);
+                    }
+                }
+                if let Ok(workspace_manager) = state.workspace_state.workspace_manager().get() {
+                    workspace_manager.commit();
+                }
+            }
+            Event::Closed => {
+                if let Ok(workspace_manager) = state.workspace_state.workspace_manager().get() {
+                    for g in state.workspace_state.workspace_groups() {
+                        g.handle.destroy();
+                    }
+                    workspace_manager.stop();
+                }
+            }
+        })
+        .map_err(|err| err.error)?;
+    while state.running {
+        event_loop.dispatch(None, &mut state)?;
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
