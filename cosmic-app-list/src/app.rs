@@ -1276,7 +1276,7 @@ impl cosmic::Application for CosmicAppList {
                         }
                     }
                     WaylandUpdate::Finished => {
-                        std::process::exit(1);
+                        return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::Close));
                     }
                     WaylandUpdate::Toplevel(event) => match event {
                         ToplevelUpdate::Add(mut info) => {
