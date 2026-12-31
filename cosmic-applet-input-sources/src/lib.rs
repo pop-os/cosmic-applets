@@ -49,7 +49,7 @@ pub fn run() -> cosmic::iced::Result {
                 .ok()
                 .map(|fd| unsafe { UnixStream::from_raw_fd(fd) })
         });
-    let wayland_connection = socket.map(|s| Connection::from_socket(s).unwrap());
+    let wayland_connection = socket.and_then(|s| Connection::from_socket(s).ok());
 
     localize::localize();
 
