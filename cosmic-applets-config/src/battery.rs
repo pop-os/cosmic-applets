@@ -8,4 +8,5 @@ use serde::{Deserialize, Serialize};
 #[version = 1]
 pub struct BatteryAppletConfig {
     pub show_percentage: bool,
+    pub bold_percentage_text: bool,
 }
