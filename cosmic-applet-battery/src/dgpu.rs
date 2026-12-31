@@ -244,7 +244,8 @@ impl Gpu {
                     .filter(|line| {
                         // smi shows an empty line filled with - when no app is running
                         let components = line.split_whitespace().collect::<Vec<_>>();
-                        components[1].trim().ne("-") && !line.starts_with('#')
+                        components.get(1).is_some_and(|pid| pid.trim().ne("-"))
+                            && !line.starts_with('#')
                     })
                     .map(|line| {
                         let components = line.split_whitespace().collect::<Vec<_>>();
@@ -462,13 +463,19 @@ async fn start_listening(
             None => State::Finished,
         },
         State::Waiting(mut monitor, mut trigger) => {
-            let select_all = futures::future::select_all(
-                monitor
-                    .gpus
-                    .iter_mut()
-                    .map(|gpu| Box::pin(gpu.interval.tick())),
-            )
-            .map(|(_, i, _)| i);
+            let select_all = if monitor.gpus.is_empty() {
+                futures::future::Either::Left(futures::future::pending())
+            } else {
+                futures::future::Either::Right(
+                    futures::future::select_all(
+                        monitor
+                            .gpus
+                            .iter_mut()
+                            .map(|gpu| Box::pin(gpu.interval.tick())),
+                    )
+                    .map(|(_, i, _)| i),
+                )
+            };
 
             tokio::select! {
                 guard = monitor.monitor.readable() => {

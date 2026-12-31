@@ -64,9 +64,8 @@ pub async fn get_power_profile(daemon: Backend<'_>) -> Result<Power> {
             let power = p.get_profile().await?;
             match power.as_str() {
                 "Battery" => Ok(Power::Battery),
-                "Balanced" => Ok(Power::Balanced),
                 "Performance" => Ok(Power::Performance),
-                _ => panic!("Unknown power profile: {power}"),
+                _ => Ok(Power::Balanced),
             }
         }
         Backend::PowerProfilesDaemon(ppd) => {
