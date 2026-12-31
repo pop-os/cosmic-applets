@@ -149,7 +149,7 @@ pub enum Message {
     SetDefaultSink(usize),
     SetDefaultSource(usize),
     SetSinkVolume(u32),
-    SetSinkVolumeScroll(u32),
+    SinkVolumeScroll(bool),
     SetSourceVolume(u32),
     Subscription(audio_client::Event),
     Surface(surface::Action<Message>),
@@ -455,27 +455,20 @@ impl cosmic::Application for Audio {
                 }
             }
 
-            Message::SetSinkVolumeScroll(volume) => {
+            Message::SinkVolumeScroll(raise) => {
                 let now = Instant::now();
-                if now.duration_since(self.scroll_volume_time).as_millis() < 192
-                    || self.model.active_sink.volume == volume
-                {
+                if now.duration_since(self.scroll_volume_time).as_millis() < 192 {
                     return app::Task::none();
                 }
-
                 self.scroll_volume_time = now;
-                self.model.active_sink.mute = false;
-                self.applied_sink_volume
-                    .store(volume, atomic::Ordering::Relaxed);
-                self.model.active_sink.volume = volume;
-                self.model.active_sink.volume_text = volume.to_string();
+
                 if let Some(mut client) = self.audio_client.take() {
-                    let volume = Arc::clone(&self.applied_sink_volume);
                     return cosmic::Task::future(async move {
-                        _ = client
-                            .conn
-                            .set_sink_volume(volume.load(atomic::Ordering::Relaxed))
-                            .await;
+                        _ = if raise {
+                            client.conn.sink_volume_raise().await
+                        } else {
+                            client.conn.sink_volume_lower().await
+                        };
                         Message::ReattachClient(Arc::new(client)).into()
                     });
                 }
@@ -676,20 +669,19 @@ impl cosmic::Application for Audio {
             .icon_button(self.output_icon_name())
             .on_press(Message::TogglePopup);
 
-        const WHEEL_STEP: f32 = 5.0; // 5% per wheel event
         let btn = crate::mouse_area::MouseArea::new(btn).on_mouse_wheel(|delta| {
-            let scroll_vector = match delta {
-                iced::mouse::ScrollDelta::Lines { y, .. } => y.signum() * WHEEL_STEP, // -1/0/1
-                iced::mouse::ScrollDelta::Pixels { y, .. } => y.signum() * WHEEL_STEP, // -1/0/1
+            let y = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. }
+                | iced::mouse::ScrollDelta::Pixels { y, .. } => y,
             };
 
-            if !scroll_vector.is_normal() {
-                return Message::Ignore;
+            if y > 0.0 {
+                Message::SinkVolumeScroll(true)
+            } else if y < 0.0 {
+                Message::SinkVolumeScroll(false)
+            } else {
+                Message::Ignore
             }
-
-            let new_volume = (self.model.active_sink.volume as f64 + (scroll_vector as f64))
-                .clamp(0.0, self.max_sink_volume as f64);
-            Message::SetSinkVolumeScroll(new_volume as u32)
         });
 
         let mut has_playback_buttons = false;
